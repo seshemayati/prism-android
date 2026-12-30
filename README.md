@@ -1,0 +1,186 @@
+# Prism برای اندروید
+
+نسخه اندرویدی [Prism](https://github.com/FortoGraphy/prism-download-manager) — دانلودمنیجر متن‌باز و جایگزین IDM — برای استفاده شخصی، با همان قابلیت‌ها، تنظیمات و پیش‌فرض‌های نسخه دسکتاپ و رابط «Noir» مشکی/لیمویی (طراحی مجدد نسخه 1.1.0 طبق عکس‌های مرجع سپهر). فقط arm64، اندروید ۱۰ به بالا.
+
+## نسخه 1.1.2 — رفع Pause→Resume و آیکون‌های SVG واقعی
+- باگ «توقف می‌کنی، ادامه می‌زنی دانلود نمی‌شود» رفع شد: ضربه «ادامه» وقتی اجرای قبلی هنوز در حال جمع‌شدن بود گم می‌شد؛ حالا قصد ادامه یاد می‌ماند و دانلود خودش راه می‌افتد. همچنین ادامه هنگام «در حال اتصال» موتور دوم نمی‌سازد، اعتبارسنج خالی (ETag) دیگر دانلود را از صفر شروع نمی‌کند، توقف هنگام اتصال چک‌پوینت را پاک نمی‌کند و محدودکننده سرعت دیگر قفل نمی‌کند
+- همه آیکون‌های متنی/ایموجی با آیکون‌های واقعی SVG از ست متن‌باز Lucide (۹۴ آیکون، مجوز ISC در THIRD_PARTY.md) جایگزین شدند؛ در همه صفحه‌ها، منوها و پنجره‌ها، با رنگ درست در تم تیره/روشن و راست‌چین
+
+## نسخه 1.1.1 — رفع باگ (QA)
+- علت «۲۳ پارت متوقف با ۰ بایت»: هر ۲۳ پارت هم‌زمان شروع می‌شدند (بدون سقف) و با کشته‌شدن پروسه همه متوقف برمی‌گشتند؛ حالا پیش‌فرض حداکثر ۳ دانلود هم‌زمان است و پارت‌ها به ترتیب part01 شروع می‌شوند. دانلودهای در صف بعد از مرگ پروسه/به‌روزرسانی دوباره خودکار راه می‌افتند، دکمه «دانلود» همیشه یعنی شروع فوری، و «ادامه» حتی با صف متوقف کار می‌کند. روی کارت آمار هم «N متوقف · شروع همه» آمده
+- سرویس پس‌زمینه از همان اول اعلانش را نشان می‌دهد (جلوگیری از کرش Android 12+) و هنگام دانلود قفل بیداری CPU دارد
+- اصلاح‌های ظاهری: کارت‌های آمار هم‌ارتفاع با «0 B/s»، نام فایل خوانا (حفظ part و پسوند)، فاصله کارت‌ها و نرفتن زیر ناوبری شناور، آیکن جستجوی واقعی، محو لبه چیپ‌ها، درصد و وضعیت درست وقتی حجم معلوم نیست، «امروز/دیروز» فارسی
+- اصلاح‌های کرش/خرابی داده: توقف/حذف هنگام «در حال اتصال» گم نمی‌شود، ادامه روی فایل حذف‌شده فایل خراب نمی‌سازد، مسابقه تقسیم بخش‌ها، هشدار زمان‌بند کهنه، مهاجرت دیتابیس مقاوم، سقف طول نام فایل، اعتبارسنجی ورودی فهرست. جزئیات و روش تست (Robolectric + اسکرین‌شات همه صفحه‌ها) در [docs/QA-1.1.1.md](docs/QA-1.1.1.md)
+
+## نسخه 1.1.0 — طراحی مجدد رابط «Noir»
+- رابط کاملاً شبیه عکس‌های مرجع سپهر: پس‌زمینه مشکی خالص، کارت‌های خاکستری تیره با گوشه‌های خیلی گرد و حاشیه مویی، رنگ اصلی لیمویی با متن مشکی، عنوان‌های بزرگ و پررنگ، دکمه‌های دایره‌ای و قرصی، جستجوی قرصی، چیپ‌های فیلتر با شمارش، کارت‌های آمار (سرعت + نمودار کوچک، دانلودهای فعال)، ناوبری شناور قرصی پایین صفحه، تنظیمات گروه‌بندی‌شده با چیپ آیکون، نقشه قطعه‌ها به‌صورت شبکه نقطه‌ای. تم روشن نسخه روشن همین شکل‌هاست و انتخاب رنگ تأکیدی همچنان کار می‌کند (پیش‌فرض لیمویی). قابلیت‌ها، برچسب‌ها و پیش‌فرض‌ها عوض نشده‌اند؛ فقط ظاهر
+
+## نسخه 1.0.1 — اصلاح رابط و «افزودن همهٔ لینک‌ها»
+- اصلاح باگ هدر صفحه اصلی (عنوان عمودی و دکمه‌های غول‌پیکر): دکمه‌های آیکونی فشردهٔ ۴۸dp، عنوان تک‌خطی، «افزودن نشانی» به‌صورت دکمه اصلی شناور؛ همین اصلاح در همه صفحه‌ها و پنجره‌ها (هدف لمسی حداقل ۴۸dp، فاصله‌های ۸dp، راست‌چین و حاشیه نوار وضعیت/ناوبری)
+- «افزودن همهٔ لینک‌ها» مثل IDM: همهٔ لینک‌های پارت را با هم بچسبانید (متن سایت، HTML، مارک‌داون یا مخلوط)؛ پریزم لینک‌ها را پیدا می‌کند، سری پارت‌ها (part1/part2، ‏.part01.rar، ‏.001/.002، ‏CD1/CD2) را می‌شناسد و مرتب می‌کند، پارت گمشده را هشدار می‌دهد و با یک انتخاب دسته/صف/پوشه/اتصال همه را دانلود می‌کند. از منو، اشتراک‌گذاری، کلیپ‌بورد، چسباندن چند لینک در «افزودن نشانی» و فایل txt/html هم کار می‌کند
+
+## فاز ۵ — نهایی (نسخه 1.0.0) چه دارد؟
+- مدل‌های Hugging Face مثل اصل: جستجو و مدل‌های پرطرفدار، چسباندن نام `owner/name` یا پیوند مخزن/مجموعه‌داده (از افزودن، اشتراک یا کلیپ‌بورد)، فهرست فایل با حجم، انتخاب یک کوانتیزاسیون GGUF (پیش‌فرض Q4_K_M) + فایل بینایی mmproj یا وزن‌ها در یک قالب (safetensors) با فایل‌های لازم، حجم کل و فضای خالی، نشان «دانلودشده/در فهرست»
+- دانلود مدل با همان موتور چنداتصاله و ادامه‌پذیر، فایل‌های کوچک اول، در `Download/Prism/Models/owner/name` یا پوشه انتخابی (مثلاً پوشه مدل‌های LM Studio با همان چیدمان)، صف «Hugging Face»، بررسی SHA-256 هر فایل با LFS
+- مدل محدود/خصوصی با توکن دسترسی: توکن با کلید Android Keystore رمز می‌شود، فقط به سرور Hugging Face فرستاده می‌شود (در ریدایرکت به CDN حذف می‌شود)، همراه دانلود ذخیره نمی‌شود و در خروجی تنظیمات نیست؛ آینه hf-mirror.com یا سرور سفارشی در تنظیمات
+- Prism Send سازگار با LocalSend: دستگاه‌های نزدیک روی همان وای‌فای (Prism و LocalSend) خودکار پیدا می‌شوند؛ ارسال فایل، پوشه با حفظ ساختار و متن به یک یا چند دستگاه؛ درخواست ورودی با انتخاب فایل، PIN، «همیشه از این دستگاه بپذیر» برای دستگاه تأییدشده، پیشرفت و لغو، متن دریافتی با کپی/اشتراک، تاریخچه
+- امنیت Send: HTTPS با گواهی خودامضا در Android Keystore و فینگرپرینت؛ هویت دستگاه تأییدشده پین می‌شود و اگر عوض شود چیزی فرستاده نمی‌شود. گزینه HTTP ساده هم هست (مثل خاموش‌کردن رمزنگاری LocalSend). دریافت در `Download/Prism/Prism Send` یا پوشه انتخابی و نمایش در فهرست دانلود
+- سخت‌سازی: فهرست بزرگ روان (بازیافت نما و آماده‌سازی یک‌گذر)، حالت خالی همه فهرست‌ها، توضیح دسترسی دکمه‌ها، راهنمای مجوز اعلان/باتری/هشدار دقیق در تنظیمات
+- صادقانه: کشف چندپخشی، شبکه Hugging Face و سازگاری واقعی با LocalSend روی گوشی و شبکه محلی هنوز تست نشده‌اند؛ تست‌های خودکار درون‌پردازه‌ای‌اند
+
+| فاز | نسخه | وضعیت |
+|---|---|---|
+| ۱ هسته | 0.1.0 | تمام |
+| ۲ دسته‌ای/دریافت‌کننده/پروکسی/زمان‌بند | 0.2.0 | تمام |
+| ۳ HLS/DASH/FTP/تورنت | 0.3.0 | تمام |
+| ۴ ویدیو/MP3 و ابزارها | 0.4.0 | تمام |
+| ۵ مدل HF، Prism Send، سخت‌سازی | 1.0.0 | تمام |
+| اصلاح رابط + افزودن همهٔ لینک‌ها | 1.0.1 | تمام |
+| طراحی مجدد رابط Noir | 1.1.0 | تمام |
+| رفع باگ QA | 1.1.1 | تمام |
+| رفع Pause→Resume + آیکون SVG | 1.1.2 | تمام |
+
+## فاز ۴ (نسخه 0.4.0) چه دارد؟
+- ویدیو و MP3 مثل اصل: چسباندن/اشتراک‌گذاری لینک صفحه، بررسی با yt-dlp داخلی (همان ۱۸۰۰+ سایت اصل)، انتخاب کیفیت MP4 تا بهترین موجود و MP3/M4A/Opus/FLAC، زیرنویس (تعبیه و/یا فایل کنار ویدیو، زبان و خودکار)، فصل‌بندی، تصویر بندانگشتی و فراداده، SponsorBlock (خاموش/علامت‌گذاری فصل/حذف)، فهرست پخش با انتخاب ویدیوها، «فقط یک بخش»، شتاب‌دهی با موتور چنداتصاله برای فرمت‌های مستقیم و برگشت به yt-dlp هنگام خطا؛ کوکی/هدر/پروکسی فاز ۲ اعمال می‌شود
+- yt-dlp و ffmpeg داخل APK هستند (arm64، حدود ۵۴ مگابایت) چون اندروید اجرای فایل دانلودشده در داده برنامه را ممنوع می‌کند (W^X)؛ جزئیات و مجوزها در [THIRD_PARTY.md](THIRD_PARTY.md). اولین استفاده یک بار آن‌ها را باز می‌کند. اجرای روی گوشی هنوز تست نشده است
+- ترکیب صدای جدا HLS/DASH در یک MP4/MKV با ffmpeg؛ اگر نشد، دو فایل جدا با نام روشن می‌مانند. تبدیل TS/MKV به MP4 (تنظیم اصل) هم هست
+- ابزارها مثل اصل: تبدیل فرمت (ویدیو/صدا/تصویر)، کاهش حجم با حجم هدف (دوپاس)، استخراج MP3، برش، ساخت ZIP از فایل/پوشه، استخراج zip و tar و tar.gz؛ rar و 7z در اندروید هنوز نیست و صریح گفته می‌شود. کارها یکی‌یکی در همان فهرست/صف/اعلان اجرا می‌شوند
+
+## فاز ۳ (نسخه 0.3.0) چه دارد؟
+- HLS: پلی‌لیست اصلی و رسانه، انتخاب کیفیت (پهنای‌باند/وضوح/کدک) و فقط‌صدا، دانلود موازی بخش‌ها، رمزگشایی AES-128، بخش آغازین fMP4 ‏(EXT-X-MAP)، بخش‌های بازه‌بایتی، ضبط استریم زنده تا توقف کاربر، ادامه از وضعیت ذخیره‌شده؛ خروجی ‎.ts یا ‎.mp4 و صدای جدا در فایل ‎.audio (ترکیب در MP4 در فاز ۴ با ffmpeg)
+- DASH: تجزیه MPD ایستا و زنده (پایه)، انتخاب ویدیو و صدا، SegmentTemplate با ‎$Number$/$Time$ و خط زمانی، SegmentList و SegmentBase، دانلود موازی و ادامه؛ ویدیو و صدا دو فایل جدا
+- FTP/FTPS: حالت passive، چنداتصاله با REST، ‏FTPS صریح (AUTH TLS) و ضمنی (پورت 990)، ورود ناشناس/کاربری، ادامه با بررسی SIZE/MDTM؛ پروکسی فقط SOCKS5
+- BitTorrent و magnet: فایل ‎.torrent و لینک magnet (دریافت متادیتا از همتایان)، انتخاب فایل و اولویت، ردیاب HTTP/UDP، ‏DHT، تبادل همتا (PEX)، انتخاب قطعه rarest-first و endgame، بررسی SHA-1، ادامه از بیت‌فیلد ذخیره‌شده، اشتراک‌گذاری (seeding) با سقف نسبت/زمان، درگاه ورودی با نگاشت UPnP/NAT-PMP؛ جزئیات با نقشه قطعه‌ها، همتایان، ردیاب‌ها و فایل‌ها
+- هر چهار نوع در همان فهرست، صف‌ها، دسته‌ها، زمان‌بند، اعلان و سرویس پس‌زمینه دانلودهای HTTP هستند؛ مهاجرت دیتابیس v2→v3 فقط افزودنی است
+
+## فاز ۲ (نسخه 0.2.0) چه دارد؟
+- دانلود دسته‌ای: الگوی نشانی مثل `[001-120]` و `[a-z]` (با گام و جهت نزولی)، جای‌گذاری فهرست، واردکردن از فایل متنی و کلیپ‌بورد، انتخاب با چک‌باکس
+- دریافت‌کننده سایت (Site Grabber): خزش با عمق و محدوده (همان میزبان/همان سایت/این پوشه/هر سایت)، فیلتر پسوند و حجم، ورود با نام کاربری/کوکی، پروژه‌های ذخیره‌شده
+- پروکسی کلی و هر دانلود (بدون/سیستم/HTTP/HTTPS/SOCKS5 با دورزدن و فهرست مجاز)، احراز هویت Basic/Digest/NTLM، هدر و کوکی سفارشی، Referer و User-Agent
+- میرور (چند نشانی برای یک فایل با بررسی حجم و چرخش بین آن‌ها) و «تازه‌سازی نشانی دانلود» بدون از دست رفتن پیشرفت
+- چک‌سام MD5/SHA-1/SHA-256 با بررسی خودکار هنگام پایان و بررسی دستی
+- زمان‌بند صف‌ها: ساعت شروع/توقف، روزهای هفته، یک‌باره، تلاش مجدد ناموفق‌ها، اعلان یا توقف صف هنگام پایان؛ بعد از راه‌اندازی مجدد گوشی هم برقرار می‌ماند
+- پشتیبان‌گیری: خروجی/ورودی JSON تنظیمات و فهرست دانلودها؛ سطل زباله و پاک‌کردن تاریخچه کامل
+- گذرواژه‌ها با کلید Android Keystore رمز می‌شوند و در خروجی تنظیمات نمی‌آیند
+
+## فاز ۱ (نسخه 0.1.0) چه دارد؟
+- دانلود چنداتصاله تا ۳۲ اتصال با تقسیم پویای بخش‌ها؛ ادامه بعد از توقف، بستن برنامه و مرگ پروسه
+- صف‌ها، دسته‌بندی‌ها (همان ۷ دسته اصل + سفارشی)، محدودیت سرعت کلی/صف/هر دانلود
+- ذخیره در `Download/Prism` با زیرپوشه دسته‌بندی، یا پوشه دلخواه و کارت حافظه
+- سرویس پس‌زمینه با اعلان پیشرفت و دکمه توقف/ادامه؛ پنجره پایان دانلود
+- تم روشن/تیره/سیستم، ۶ رنگ اصلی اصل، هر ۲۰ زبان اصل (پیش‌فرض زبان سیستم، فارسی راست‌چین با تاریخ جلالی)
+- Share و Open with برای لینک‌ها، تشخیص لینک کلیپ‌بورد، جستجو و مرتب‌سازی، سطل زباله
+- جزئیات دانلود با نقشه بخش‌ها و نمودار سرعت مثل اصل
+
+همه فازها تمام شده‌اند؛ جزئیات در [docs/PHASES.md](docs/PHASES.md) و چک‌لیست تطابق با اصل در [docs/FIDELITY.md](docs/FIDELITY.md) است.
+
+## نصب
+فایل APK را از بخش Releases همین ریپو بگیرید و نصب کنید. چون برنامه امضای فروشگاهی ندارد، اندروید ممکن است هشدار نصب از منبع ناشناس بدهد؛ اجازه بدهید.
+
+## ساخت از سورس
+نیازمند JDK 17 و Android SDK (build-tools 34 و platform android-34). بدون Gradle:
+
+```bash
+bash tests/run-tests.sh   # تست موتور دانلود
+bash build.sh             # خروجی: build/prism-android-v1.1.2.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
+```
+
+در گیت‌هاب هم با هر push، ورک‌فلو `.github/workflows/build.yml` تست و بیلد را اجرا و APK را به‌عنوان artifact می‌گذارد؛ با تگ نسخه (`v*`) APK به Release وصل می‌شود.
+
+## ذخیره‌سازی و مجوزها
+- پیش‌فرض: `Download/Prism/<دسته‌بندی>` از راه MediaStore؛ فایل تا پایان دانلود pending می‌ماند.
+- پوشه دلخواه/کارت حافظه: با انتخابگر سیستم (SAF) و مجوز ماندگار؛ فایل ناتمام پسوند `.prismpart` دارد و در پایان تغییر نام می‌دهد.
+- مدل‌ها: `Download/Prism/Models/[datasets/]owner/name` یا پوشه انتخابی؛ دریافتی‌های Prism Send: `Download/Prism/Prism Send` یا پوشه انتخابی.
+- مجوزها: اینترنت، وضعیت شبکه و وای‌فای و چندپخشی (کشف Prism Send)، سرویس پس‌زمینه (ادامه دانلود/انتقال با برنامه بسته)، اعلان، هشدار دقیق برای زمان‌بند. مجوز دسترسی کلی به حافظه خواسته نمی‌شود. راهنمای باتری/اعلان/هشدار دقیق در تنظیمات «پس‌زمینه و مجوزها» است.
+
+## مجوز و نسبت
+بر اساس Prism دسکتاپ (FortoGraphy/prism-download-manager) با مجوز MIT؛ فایل‌های زبان، آیکون و مقادیر طراحی اصل با همان مجوز کپی شده‌اند. متن کامل در [LICENSE](LICENSE).
+
+---
+
+# Prism for Android
+
+Android port of [Prism](https://github.com/FortoGraphy/prism-download-manager), the open-source IDM alternative — personal use, same features, settings and defaults as upstream, with a black/lime "Noir" interface (v1.1.0 redesign per Sepehr's reference photos). arm64 only, Android 10+.
+
+## v1.1.2 — Pause→Resume fix and real SVG icons
+- Fixed "pause, then resume won't download": a Resume tap while the old run was still winding down was silently dropped; resume intent is now remembered and the download restarts itself. Resume during connecting no longer spawns a second engine, empty ETag validators no longer restart from zero, pause during connecting no longer wipes the checkpoint, and the rate limiter can no longer deadlock.
+- All glyph/emoji icons replaced with real SVG icons from the open-source Lucide set (94 icons, ISC license in THIRD_PARTY.md) across every screen, menu and dialog, tinted for dark/light themes and RTL-mirrored where directional.
+
+## v1.1.0 — "Noir" UI redesign
+- Interface restyled after Sepehr's reference photos: pure-black canvas, very dark gray cards with huge corner radius and hairline borders, lime primary with black text, big bold titles, circular icon buttons and pill controls, pill search, filter chips with counts, stat cards (speed + sparkline, active downloads), floating pill bottom navigation, grouped settings cards with icon chips, dot-grid segment map. Light theme is the same shapes on white; accent picker still works (lime by default). Features, labels and defaults unchanged — visual only
+
+## v1.0.1 — UI fix + "Add all links"
+- Fixed the broken main-screen header (vertical title, giant buttons): compact 48dp icon buttons, single-line title, Add URL as the primary floating action; the same fix across every screen/dialog (≥48dp touch targets, 8dp spacing rhythm, RTL mirroring, status/nav-bar insets)
+- IDM-style "Add all links": paste all part links together (site text, HTML, markdown, mixed); Prism extracts every link, recognizes part series (part1/part2, .part01.rar, .001/.002, CD1/CD2), sorts them in part order, warns about missing parts, and downloads the chosen set with one category/queue/folder/connections choice. Works from the menu, Share, clipboard, pasting several links into Add URL, and .txt/.html import
+
+## Phase 5 — final (v1.0.0)
+- Hugging Face models like upstream: search + trending, paste an `owner/name` or a repo/dataset link (Add, Share or clipboard), file list with sizes, one GGUF quantization picker (Q4_K_M by default) + mmproj vision file, or weights in one format (safetensors) with the essentials, total size + free space, Downloaded/In-the-list badges
+- Model files download through the same multi-connection, resumable engine, small files first, into `Download/Prism/Models/owner/name` or a picked folder (e.g. LM Studio's models folder, same owner/name layout), in the "Hugging Face" queue, each file SHA-256-verified against its LFS oid
+- Gated/private models with an access token: stored encrypted with an Android Keystore key, sent only to the Hugging Face server (stripped on redirect to the CDN), never stored with a download or in settings export; hf-mirror.com preset or a custom server in Settings
+- Prism Send, LocalSend-compatible: nearby devices on the same Wi-Fi (Prism and LocalSend) are discovered automatically; send files, folders (structure preserved) and text to one or several devices; incoming-request prompt with per-file choice, PIN, "always accept" for verified favourites, progress + cancel, received text with copy/share, history
+- Send security: HTTPS with a self-signed certificate in the Android Keystore and fingerprint pinning — if a verified device's identity changes, nothing is sent. Plain HTTP is an option (like LocalSend with encryption off). Received files land in `Download/Prism/Prism Send` or a picked folder and show in the download list
+- Hardening: smooth large lists (view recycling, one-pass list prep, throttled progress), empty states everywhere, accessibility descriptions, notification/battery/exact-alarm guidance in Settings
+- Honestly: multicast discovery, the Hugging Face network and real LocalSend interop are not yet tested on a phone + LAN; automated tests are in-process
+
+| Phase | Version | Status |
+|---|---|---|
+| 1 Core | 0.1.0 | Done |
+| 2 Batch/grabber/proxy/scheduler | 0.2.0 | Done |
+| 3 HLS/DASH/FTP/torrent | 0.3.0 | Done |
+| 4 Video/MP3 + tools | 0.4.0 | Done |
+| 5 HF models, Prism Send, hardening | 1.0.0 | Done |
+| UI fix + Add all links | 1.0.1 | Done |
+| Noir UI redesign | 1.1.0 | Done |
+
+## Phase 4 (v0.4.0)
+- Video & MP3 like upstream: paste/share a page URL, probe with bundled yt-dlp (the same 1800+ sites), MP4 quality picker up to best available plus MP3/M4A/Opus/FLAC, subtitles (embed and/or sidecar files, languages, auto-generated), chapters, thumbnail and metadata embedding, SponsorBlock (off/mark chapters/remove), playlist entry selection, "Only a part", accelerated multi-connection download of direct formats with yt-dlp fallback; Phase 2 cookies/headers/proxy apply
+- yt-dlp and ffmpeg ship inside the APK (arm64, ~54 MB) because Android forbids executing files downloaded into app data (W^X); see [THIRD_PARTY.md](THIRD_PARTY.md) for sources, hashes and licenses. First use unpacks them once. On-device exec is not yet tested
+- Separate HLS/DASH audio is muxed into one MP4/MKV with ffmpeg; on failure the two clearly-named files stay. Optional TS/MKV-to-MP4 remux (upstream setting) included
+- Tools like upstream: convert format (video/audio/image), make smaller to a target size (two-pass), extract MP3, trim, pack files/folders into ZIP, extract zip/tar/tar.gz; rar/7z are not supported on Android yet and say so plainly. Jobs run one at a time in the same list/queues/notifications
+
+## Phase 3 (v0.3.0)
+- HLS: master + media playlists, quality picker (bandwidth/resolution/codecs) and audio-only, parallel segment download, AES-128 decryption, fMP4 init segments (EXT-X-MAP), byte-range segments, live recording until you stop it, resume from persisted segment state; output .ts or .mp4 with separate audio in an .audio file (muxing into one MP4 comes with ffmpeg in Phase 4)
+- DASH: static and dynamic (live basics) MPD parsing, video+audio selection, SegmentTemplate ($Number$/$Time$, duration and timeline), SegmentList, SegmentBase, parallel fetch and resume; video and audio are separate files
+- FTP/FTPS: passive mode, multi-connection via REST, explicit FTPS (AUTH TLS) and implicit FTPS (port 990), anonymous/user login, resume validated by SIZE/MDTM; SOCKS5 proxy only
+- BitTorrent + magnet: .torrent files and magnet links (metadata fetched from peers), file selection and priorities, HTTP/UDP trackers, DHT, peer exchange, rarest-first + endgame picking, SHA-1 verification, resume from persisted bitfield, seeding with ratio/time limits, incoming port with UPnP/NAT-PMP mapping; details with pieces map, peers, trackers and files
+- All four kinds share the download list, queues, categories, scheduler, notifications and foreground service with HTTP downloads; the v2→v3 database migration is additive only
+
+## Phase 2 (v0.2.0)
+- Batch downloads: address patterns like `[001-120]` and `[a-z]` (step + descending), paste a list, import a text file or the clipboard, checkbox selection
+- Site Grabber: crawl with depth and scope (same host/site/folder/any), extension and size filters, login via username/cookies, saved projects
+- Global and per-download proxy (none/system/HTTP/HTTPS/SOCKS5 with bypass and only-for lists), Basic/Digest/NTLM auth, custom headers and cookies, Referer and User-Agent
+- Mirrors (several addresses for one file, size-validated, workers rotate) and "Refresh download address" without losing progress
+- MD5/SHA-1/SHA-256 checksums, verified on completion and on demand
+- Queue scheduler: start/stop times, weekdays, once, retry failed, notify or stop queue when finished; survives reboot
+- Backup: JSON export/import of settings and the download list; full trash and history clearing
+- Passwords are encrypted with an Android Keystore key and excluded from settings export
+
+## Phase 1 (v0.1.0)
+- Multi-connection downloads up to 32 connections with dynamic segment splitting; resume after pause, app close and process death
+- Queues, categories (the 7 upstream built-ins + custom), global/queue/per-download speed limits
+- Saves to `Download/Prism` with category subfolders, or a custom folder / SD card via SAF
+- Foreground service with progress notification and pause/resume actions; completion dialog
+- Light/dark/system themes, the 6 upstream accents, all 20 upstream languages (system default, RTL for fa/ar, Jalali dates for Persian)
+- Share / Open with for links, clipboard link detection, search and sorting, trash
+- Download details with segment map and speed graph, like upstream
+
+All phases are done; details in [docs/PHASES.md](docs/PHASES.md), fidelity checklist in [docs/FIDELITY.md](docs/FIDELITY.md).
+
+## Install
+Get the APK from this repo's Releases and install it. It is debug-signed, so Android may warn about unknown sources — allow it.
+
+## Build from source
+Needs JDK 17 and the Android SDK (build-tools 34, platform android-34). No Gradle:
+
+```bash
+bash tests/run-tests.sh
+bash build.sh   # -> build/prism-android-v1.1.2.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
+```
+
+GitHub Actions (`.github/workflows/build.yml`) runs tests + build on every push, uploads the APK as an artifact, and attaches it to a Release on version tags (`v*`).
+
+## Storage & permissions
+Default `Download/Prism/<category>` via MediaStore (pending until complete); models in `Download/Prism/Models/[datasets/]owner/name`, Prism Send receipts in `Download/Prism/Prism Send`; custom folder/SD card via the system picker (SAF, persisted permission, `.prismpart` until renamed). Permissions: internet, network/Wi-Fi state + Wi-Fi multicast (Prism Send discovery), foreground service, notifications, exact alarms for the scheduler. No broad storage permission. Battery/notification/exact-alarm guidance lives in Settings → Background & permissions.
+
+## License & attribution
+Based on desktop Prism (FortoGraphy/prism-download-manager), MIT licensed; upstream locale files, icon and design-token values are copied under that license. See [LICENSE](LICENSE).

@@ -1,0 +1,181 @@
+# QA pass — v1.1.1
+
+Sepehr reported v1.1.0 "has some bugs" and asked Muse to install/test it
+itself instead of enumerating them. No emulator/KVM and no invocable phone
+in this VM, so the app was tested with a real Android runtime on the JVM:
+
+- **Harness:** Robolectric (native graphics mode) in
+  `~/workspace/prism-android/qa-harness/` (separate from the app, not in the
+  APK). Rerun: `bash ~/workspace/prism-android/qa-harness/run-qa.sh`.
+- **Screenshots:** `~/workspace/prism-android/qa-1.1.1/` — main empty/seeded/
+  trash, drawer, add-URL/video dialogs, settings (3 scroll positions),
+  details, add-all-links preview (23 parts), batch, grabber, tools, HF, send,
+  scheduler, light theme, font scale 1.3, Persian RTL, landscape, delete
+  dialog, 23-parts flow, restart recovery. Viewed by eye.
+- **Flows simulated:** launch, chips, search, bottom nav, drawer, add URL
+  (invalid/valid/multi-link), all-links paste+preview+add, settings
+  toggles/accent/language, details, pause/resume/delete, rotation/recreate,
+  process-death restore, permission-denied, empty/error states.
+- **Code audit:** read-only crash/data-loss audit of Manager/Db/Storage/
+  DownloadService/Scheduler/DownloadEngine/SendEngine/Video.
+- **JVM tests:** `bash tests/run-tests.sh` (all suites pass; new
+  `tests/QaTest.java`).
+
+## The 23 paused parts (Sepehr's screenshot)
+
+Root causes found in code, all fixed:
+
+1. **Unlimited admission.** Defaults were `maxSimultaneous=0` (unlimited) and
+   Main queue unlimited, so adding 23 parts started all 23 engines at once
+   (~184 sockets) — an invitation for the process to be killed. On relaunch,
+   interrupted downloads recover as *paused* and stay paused. Fix: default
+   `maxSimultaneous=3` (user can still set 0=unlimited in settings); parts
+   now start 3 at a time, oldest/part order first.
+2. **Queued leftovers never re-admitted.** `Manager.recover()` only pumped
+   the queue when "continue on start" was on, so start-now downloads left
+   queued by process death/app update sat forever. Fix: always pump after
+   recovery.
+3. **`autoStart` invisible trap.** Every explicit "Download"/"Start" button
+   was gated by a hidden `downloads.autoStart` setting with no UI toggle; if
+   it was ever false (e.g. settings import), "Download" silently meant
+   "Later". Fix: explicit start always wins.
+4. **Resume could silently do nothing** if the queue was stopped. Fix:
+   Resume/Start-all also un-stop the queue. The main screen now shows
+   "N Paused · ▶ Start all" on the stat card (tap to start all) when
+   downloads are paused and none are active.
+5. **Foreground service contract.** `startForeground()` was only called when
+   a download was already active; a service started with only queued/paused
+   work could crash with `ForegroundServiceDidNotStartInTimeException`.
+   Fix: placeholder foreground notification immediately in `onCreate`,
+   restriction exceptions caught, same for Prism Send's service. Added a
+   CPU wake lock while downloads run (screen-off stalls).
+6. **Part order.** A part series displayed part23→part1 (newest-first).
+   Fix: same-batch part series sort ascending (part01 first); name sort is
+   natural (part2 before part10).
+
+## Visual bugs (screenshot + harness screenshots)
+
+7. Stat cards unequal heights, "TOTAL SPEED" showing a bare dash. Fix: equal
+   fixed-height cards, `0 B/s`, content fits at font scale 1.3 (the
+   "N Paused · Start all" line was clipped).
+8. Filename truncation `Arma.3.Ulti...ir.part23.rar` / `Movie......`. Fix:
+   `Format.displayName` keeps head + part marker + extension, cuts at
+   separator boundaries, single ellipsis.
+9. Download cards touched each other (ListView ignores child margins) and
+   slid under the floating bottom nav. Fix: 14dp divider spacing, 132dp
+   bottom padding, scrollbar hidden.
+10. Search pill icon tiny/faint glyph. Fix: real vector search icon, 22dp.
+11. Chips row cut at edge with no affordance. Fix: horizontal fading edge.
+12. Pause button rendered a coloured emoji. Fix: monochrome ❚❚ glyph.
+13. Meta line showed `· — · —` dashes at zero speed. Fix: omitted.
+14. Details: raw English status, `DownloadQueue:` label, `Size: 0 B / 0 B`,
+    `Resumable: Resumable`, Open enabled for incomplete files. Fix:
+    localized status, `Queue`, unknown size omitted, Yes/No, Open disabled
+    until completed.
+15. "Paused · 0.0%" when size unknown; percent could exceed 100%. Fix:
+    percent omitted when unknown, clamped 0–100.
+16. "Today/Yesterday" hardcoded English. Fix: localized (fa: امروز/دیروز).
+
+## Crash / data-loss fixes (audit)
+
+17. Pause/trash/delete during "connecting" (before the engine exists) was
+    lost and the download resurrected. Fix: async start re-checks DB status;
+    completion/failure callbacks don't resurrect trashed items.
+18. Resume into a recreated target (file deleted externally / SAF revoked)
+    resumed segments into sparse zeros = silent corruption. Fix: recreated
+    target clears segments/downloaded.
+19. Work-stealing race: read could write/count past a shrunk segment end,
+    double-counting and passing 100%. Fix: clamp to current remaining,
+    `want<=0` guard, HTTP 416 counts bytes, trickle-then-drop no longer
+    resets retries forever, ENOSPC is fatal with a clear message, probe
+    `Content-Range`/`Content-Length` parsing can't throw NumberFormat.
+20. Scheduler: stale stop alarm never cancelled (queue paused unexpectedly
+    later); alarm receiver was exported (any app could fire queues). Fix:
+    cancel both alarms, split exported BootReceiver from non-exported alarm
+    receiver, boot catch-up starts queues whose window is currently active
+    (not only missed-by-<30-min).
+21. DB: downgrade crashed; `ADD COLUMN` without existence check could
+    crash-loop on a partially-applied schema; NULL status/url/category/
+    setting values NPE'd. Fix: `onDowngrade` no-op, idempotent column adds
+    (PRAGMA check), null-coalescing reads. v0.1.0 (schema v1) → v4 upgrade
+    remains additive and preserves rows/settings.
+22. Filename >255 bytes (long video titles) failed creation forever. Fix:
+    `sanitize` caps at 200 bytes preserving extension.
+23. Import trust: imported list could set unknown `kind`, orphan queueId,
+    unclamped connections/totalSize. Fix: kind derived from URL, queue must
+    exist, connections clamped 1..max, size clamped. Batch connections
+    clamped too.
+24. Async completion dialogs could show after activity destroy
+    (`BadTokenException`). Fix: `isFinishing/isDestroyed` guards in
+    Main/Tools completion callbacks.
+25. Notification action PendingIntent request codes could collide across
+    downloads (Pause carrying another item's id). Fix: per-action slots.
+    Service tick no longer keeps the process alive for queued items in a
+    stopped queue.
+
+26. **Settings recreate loop (found by flow tests).** Changing language or
+    accent could loop `recreate()` until `StackOverflowError`: Spinner
+    fires `onItemSelected` for the initial selection (sometimes twice), and
+    the handler recreated unconditionally. Fix: spinner rows ignore
+    no-change selections; accent swatch ignores re-tapping the current
+    accent.
+27. **Queue stall after start failure (found by flow tests).** If engine
+    start threw (e.g. target creation failed), the item failed but `pump()`
+    was never called, so queued downloads behind it stalled forever. Fix:
+    pump after start-failure and proto/media failure callbacks.
+
+28. **HF model screen blank (harness screenshot).** A weighted spacer with
+    WRAP_CONTENT height measured full-screen, pushing all content off-screen
+    (only back button + truncated title visible). Fix: spacer keeps its own
+    1px height; title gets the full bar width. Verified by re-screenshot.
+29. **Garbage URL accepted** in Add URL (row created, failed later). Fix:
+    scheme validation (http/https/ftp/ftps/magnet or HF repo) with inline
+    error, dialog stays open.
+30. **AllLinks count invisible** ("23 of 23" squeezed to zero width by the
+    three buttons). Fix: count on its own line, buttons equal weight.
+31. **"DownloadQueue" label** in English UI (en.json value was the key).
+    Fix: "Queue" everywhere.
+32. **Search field grabbed focus on launch** (keyboard pop). Fix: root
+    takes initial focus. Pause/trash of a queued item now also pumps.
+
+Flow-test evidence after fixes (`qa.FlowsTest`, rerun on final source):
+61 PASS, 0 FAIL, 0 exceptions, JUnit OK (10 tests). Key lines: adding 23
+parts via Download → `{connecting=3, queued=20}`, none paused; Later →
+`{paused=23}`; restart recovery → interrupted become paused, queued item
+re-admitted; chips/search/drawer/bottom-nav/details/delete/add-URL routing/
+rotation/recreate all pass.
+
+## Regression tests
+
+`tests/QaTest.java` (17 checks): speed-or-zero, displayName part-tail/
+extension/null, sanitize byte cap + extension + null, schedule window
+(inside/outside/overnight), part series ascending order, percent clamp.
+Full suite: all phase suites + AllLinks + QaTest pass.
+
+## Still unverified (honest)
+
+- Real-device behaviour: MediaStore/SAF on Sepehr's Redmi, Xiaomi battery
+  optimisation killing the foreground service, notification permission UX,
+  exact-alarm grant flow, SD-card folder.
+- Robolectric has no MediaStore provider, so engine file creation there
+  fails with "No content provider" — download admission/queueing is proven,
+  actual byte transfer is covered by the JVM engine tests, not by a real
+  network download on a phone.
+- Torrent peers/DHT, yt-dlp/ffmpeg execution, LocalSend interop, HF network:
+  unchanged from v1.1.0, still need on-device confirmation.
+- Known remaining audit items not fixed in this pass: whole-row stale
+  updates from engine checkpoints, main-thread DB in refresh/pump,
+  torrent no-peers state, HLS/DASH segment memory, Send partial-failure
+  target deletion, MediaStore uniquified-name recording, `allowBackup`.
+
+## v1.1.2 follow-up — pause→resume + SVG icons
+
+Sepehr on device: pause then resume would not download again; also asked for real SVG icons from icon sites.
+
+Root causes: (1) Resume tap dropped while old run winding down (workers/backoff/probe up to 30s) — download stayed paused forever. (2) Resume during connecting spawned a second engine; stale callbacks removed the new engine and overwrote DB status. (3) Empty-string ETag from Db round-trip sent `If-Range: ""` → strict servers 200 → silent restart from zero. (4) Pause during connecting wiped checkpoint. (5) RateLimiter deadlock when limit < 16KiB slice; pause didn't interrupt blocked reads/throttle/backoff. (6) Proto sink leaks, Storage.setLength zeroing last byte, pump over-admission, FGS stopping during connecting.
+
+Fix: `service/ResumeControl.java` remembers resume intent + claims async starts; identity-checked terminal handlers, fresh-row merges; engine pause closes in-flight responses, pause-aware throttle/backoff, validator normalization, checkpoint fallback; stop-aware rate limiter; proto sinks closed on stop.
+
+Evidence: new `tests/PauseResumeTest.java` — 8 failures before fix, all 20 checks pass after (pause-mid→resume byte-identical, rapid cycles, no-Range, ETag change, resume serves only remaining bytes, blocked-read interrupt 49ms). Full `tests/run-tests.sh` pass; Robolectric FlowsTest OK.
+
+Icons: Lucide lucide-static v1.97.0 (ISC/MIT, THIRD_PARTY.md), 94 SVG icons converted to vector drawables, replacing every glyph/emoji icon in ui/ (grep audit zero hits); tinted from Theme, autoMirrored directional icons, ≥48dp targets.

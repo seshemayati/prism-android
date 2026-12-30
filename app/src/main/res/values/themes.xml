@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Noir: pure black canvas, lime accent, dark dialogs/popups -->
+    <style name="Theme.Prism" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#c8f542</item>
+        <item name="android:colorControlActivated">#c8f542</item>
+        <item name="android:alertDialogTheme">@style/Theme.Prism.Dialog</item>
+        <item name="android:popupMenuStyle">@style/Theme.Prism.Popup</item>
+    </style>
+    <style name="Theme.Prism.Dialog" parent="@android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:windowBackground">#111111</item>
+        <item name="android:colorAccent">#c8f542</item>
+        <item name="android:textColorPrimary">#ffffff</item>
+        <item name="android:textColorSecondary">#a8a8a8</item>
+    </style>
+    <style name="Theme.Prism.Popup" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">#161616</item>
+    </style>
+</resources>

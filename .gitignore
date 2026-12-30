@@ -1,0 +1,4 @@
+build/
+*.apk
+local.properties
+app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
