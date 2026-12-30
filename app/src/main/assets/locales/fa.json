@@ -1869,5 +1869,19 @@
   "Total size": "حجم کل",
   "{count} duplicate links removed": "{count} لینک تکراری حذف شد",
   "{count} links found": "{count} لینک پیدا شد",
-  "Yesterday": "دیروز"
+  "Yesterday": "دیروز",
+  "Pausing": "در حال توقف",
+  "waiting": "در انتظار",
+  "Pause all": "توقف همه",
+  "Download alerts": "هشدارهای دانلود",
+  "Download progress": "پیشرفت دانلود",
+  "Notifications are off — download progress and completion notices won't show.": "اعلان‌ها خاموش‌اند — پیشرفت دانلود و پیام پایان دانلود نمایش داده نمی‌شود.",
+  "Notification settings": "تنظیمات اعلان‌ها",
+  "HyperIsland (Xiaomi)": "هایپرآیلند (شیائومی)",
+  "Supported on this device": "روی این گوشی پشتیبانی می‌شود",
+  "Focus notifications are off for Prism — allow them in Xiaomi settings to see the island.": "اعلان‌های فوکوس برای Prism خاموش است — در تنظیمات شیائومی اجازه بده تا جزیره نمایش داده شود.",
+  "This Xiaomi device does not report island support; the normal notification is used.": "این گوشی شیائومی پشتیبانی از جزیره را گزارش نمی‌کند؛ اعلان معمولی استفاده می‌شود.",
+  "Only on Xiaomi / Redmi / POCO phones with HyperOS.": "فقط روی گوشی‌های شیائومی / ردمی / پوکو با HyperOS.",
+  "Xiaomi notification settings": "تنظیمات اعلان شیائومی",
+  "Xiaomi autostart": "شروع خودکار شیائومی"
 }

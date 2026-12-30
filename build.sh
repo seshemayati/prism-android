@@ -70,7 +70,7 @@ mkdir -p "$SRC/res/mipmap-xxxhdpi"
 base64 -d assets/icon/ic_launcher_foreground.png.b64 \
   > "$SRC/res/mipmap-xxxhdpi/ic_launcher_foreground.png"
 OUT="build"
-OUT_APK="${OUT_APK:-$OUT/prism-android-v1.1.2.apk}"
+OUT_APK="${OUT_APK:-$OUT/prism-android-v1.2.0.apk}"
 # Keep the tool cache when it lives under build/.
 if [ "$TOOL_CACHE" = "$PWD/build/tool-cache" ]; then
   find "$OUT" -mindepth 1 -maxdepth 1 ! -name tool-cache \

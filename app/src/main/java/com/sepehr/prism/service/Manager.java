@@ -89,6 +89,35 @@ public final class Manager {
         return false;
     }
 
+    /**
+     * Single source of truth for UI + notifications: DB rows merged with
+     * live engine values. Progress callbacks only update the captured
+     * item (the DB row is checkpointed periodically), so reading the DB
+     * alone — as the notification used to — shows stale percent/bytes
+     * and zero speed, out of sync with the app.
+     */
+    public List<DownloadItem> liveItems() {
+        List<DownloadItem> items = db.downloads();
+        for (DownloadItem d : items) {
+            Runner e = engines.get(d.id);
+            if (e != null && e.isRunning()) {
+                d.downloaded = Math.max(d.downloaded, e.downloaded());
+                d.speedBps = e.speedBps();
+                d.activeConnections = e.activeConnections();
+                if (d.status.equals("queued") || d.status.equals("paused"))
+                    d.status = e.isPausing() ? "paused" : "downloading";
+            } else {
+                d.speedBps = 0;
+            }
+        }
+        return items;
+    }
+
+    public boolean isPausing(long id) {
+        Runner e = engines.get(id);
+        return e != null && e.isRunning() && e.isPausing();
+    }
+
     /** Called on app/service start: interrupted downloads become paused. */
     public synchronized void recover() {
         if (recovered) return;
@@ -273,6 +302,7 @@ public final class Manager {
     }
 
     public void trash(long id) {
+        Notify.cancelForDownload(ctx, id);
         control.clear(id);
         Runner e = engines.get(id);
         if (e != null) e.cancel();
@@ -286,6 +316,7 @@ public final class Manager {
     }
 
     public void deleteForever(long id, boolean deleteFile) {
+        Notify.cancelForDownload(ctx, id);
         control.clear(id);
         Runner e = engines.get(id);
         if (e != null) e.cancel();

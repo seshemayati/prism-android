@@ -179,3 +179,37 @@ Fix: `service/ResumeControl.java` remembers resume intent + claims async starts;
 Evidence: new `tests/PauseResumeTest.java` — 8 failures before fix, all 20 checks pass after (pause-mid→resume byte-identical, rapid cycles, no-Range, ETag change, resume serves only remaining bytes, blocked-read interrupt 49ms). Full `tests/run-tests.sh` pass; Robolectric FlowsTest OK.
 
 Icons: Lucide lucide-static v1.97.0 (ISC/MIT, THIRD_PARTY.md), 94 SVG icons converted to vector drawables, replacing every glyph/emoji icon in ui/ (grep audit zero hits); tinted from Theme, autoMirrored directional icons, ≥48dp targets.
+
+## v1.2.0 follow-up — download notifications + HyperIsland
+
+Report (Sepehr, real Redmi Note 14): "the download notification doesn't
+work at all, it isn't in sync with the app" + request for Xiaomi
+HyperIsland.
+
+Diagnosis: (1) the notification channel was created once with
+IMPORTANCE_LOW; Android forbids raising channel importance later, so on
+HyperOS the notification stayed silent/minimized. (2) The notification
+read DB rows while progress callbacks only update the captured item, so
+percent/bytes/speed lagged the UI. (3) Pause and Resume actions were
+both always shown. (4) Permission denial was silent (no banner, request
+fired on every launch).
+
+Fix: versioned channels (downloads_v2/completed_v2/alerts_v2, silent
+DEFAULT, lockscreen public, legacy channel deleted); Manager.liveItems()
+single source of truth for UI + notifications; 1s tick + 250ms coalesced
+reconcile with signature dedupe; state-correct actions; summary +
+grouped per-download notifications; paused notifications persist with
+Resume (service stops); completion tap opens file, error Retry/details;
+delete/trash cancels notifications; permission banner + request at first
+download; monochrome stat icon, lime color. HyperIsland focus payload
+(core/HyperIslandPayload, <3072B) + pics/actions bundles on Xiaomi
+devices, canShowFocus status + deep links in Settings, Android 16 Live
+Update attributes via reflection.
+
+Evidence: tests/NotificationTest.java 18 PASS; Robolectric
+qa.NotificationTest 3 tests OK (channel importance/legacy deletion,
+summary+children progress/actions/group, pause action syncs DB and
+notification, completion cancels child + posts completed, error Retry,
+HyperIsland extras on Xiaomi, denied-permission banner). Full JVM suite
+pass. Unverified on device: actual island rendering (Xiaomi focus
+permission/whitelist), MIUI shade behaviour, Live Updates capsule.

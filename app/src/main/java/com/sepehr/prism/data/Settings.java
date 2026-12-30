@@ -25,6 +25,8 @@ public final class Settings {
     public String density() { return s("appearance.density", "comfortable"); }
     public String language() { return s("general.language", ""); }
     public boolean notifications() { return b("general.notifications", true); }
+    /** Xiaomi HyperIsland focus-notification payload (Xiaomi devices). */
+    public boolean hyperIsland() { return b("general.hyperIsland", true); }
     public boolean confirmDelete() { return b("general.confirmDelete", true); }
     public boolean showCompletionDialog() { return b("general.showCompletionDialog", true); }
     public boolean useCategoryFolders() { return b("downloads.useCategoryFolders", true); }

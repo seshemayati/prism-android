@@ -2,6 +2,13 @@
 
 نسخه اندرویدی [Prism](https://github.com/FortoGraphy/prism-download-manager) — دانلودمنیجر متن‌باز و جایگزین IDM — برای استفاده شخصی، با همان قابلیت‌ها، تنظیمات و پیش‌فرض‌های نسخه دسکتاپ و رابط «Noir» مشکی/لیمویی (طراحی مجدد نسخه 1.1.0 طبق عکس‌های مرجع سپهر). فقط arm64، اندروید ۱۰ به بالا.
 
+## نسخه 1.2.0 — اعلان دانلود و HyperIsland شیائومی
+- اعلان دانلود از نو ساخته شد. علت «کلاً کار نمی‌کند»: کانال اعلان با اهمیت پایین (LOW) ساخته شده بود و اندروید اجازه بالا بردنش را نمی‌دهد؛ روی HyperOS یعنی اعلان مخفی/بی‌صدا. حالا کانال‌های تازه با اهمیت معمولی (بی‌صدا) ساخته می‌شوند و کانال قدیمی حذف می‌شود
+- اعلان و برنامه همگام شدند: هر دو از یک منبع زنده (بایت/سرعت موتور) می‌خوانند؛ قبلاً اعلان از دیتابیس می‌خواند و درصد/سرعتش عقب بود. درصد، حجم، سرعت و زمان باقی‌مانده هر ثانیه به‌روز می‌شود؛ دکمه‌ها درست‌اند (هنگام دانلود «توقف»، هنگام توقف «ادامه») و از اعلان هم مثل داخل برنامه کار می‌کنند
+- چند دانلود هم‌زمان: یک اعلان خلاصه + اعلان جدا برای هر دانلود (گروه‌بندی‌شده). دانلود متوقف اعلانش با دکمه «ادامه» می‌ماند. پایان دانلود: ضربه روی اعلان فایل را باز می‌کند. خطا: دکمه «تلاش دوباره» و ضربه جزئیات را باز می‌کند
+- اگر مجوز اعلان خاموش باشد، بالای صفحه اصلی بنر با دکمه فعال‌سازی می‌آید؛ درخواست مجوز هنگام اولین دانلود انجام می‌شود
+- HyperIsland شیائومی: اعلان دانلود روی گوشی‌های شیائومی/ردمی/پوکو داده جزیره (پیشرفت حلقه‌ای، سرعت، دکمه توقف/ادامه) را هم می‌فرستد. نمایش جزیره به اجازه «اعلان فوکوس» شیائومی برای برنامه بستگی دارد؛ در تنظیمات ← پس‌زمینه و مجوزها وضعیت واقعی و دکمه تنظیمات شیائومی و شروع خودکار هست. روی بقیه گوشی‌ها اعلان معمولی کامل کار می‌کند و Android 16 هم Live Update می‌گیرد
+
 ## نسخه 1.1.2 — رفع Pause→Resume و آیکون‌های SVG واقعی
 - باگ «توقف می‌کنی، ادامه می‌زنی دانلود نمی‌شود» رفع شد: ضربه «ادامه» وقتی اجرای قبلی هنوز در حال جمع‌شدن بود گم می‌شد؛ حالا قصد ادامه یاد می‌ماند و دانلود خودش راه می‌افتد. همچنین ادامه هنگام «در حال اتصال» موتور دوم نمی‌سازد، اعتبارسنج خالی (ETag) دیگر دانلود را از صفر شروع نمی‌کند، توقف هنگام اتصال چک‌پوینت را پاک نمی‌کند و محدودکننده سرعت دیگر قفل نمی‌کند
 - همه آیکون‌های متنی/ایموجی با آیکون‌های واقعی SVG از ست متن‌باز Lucide (۹۴ آیکون، مجوز ISC در THIRD_PARTY.md) جایگزین شدند؛ در همه صفحه‌ها، منوها و پنجره‌ها، با رنگ درست در تم تیره/روشن و راست‌چین
@@ -39,6 +46,7 @@
 | طراحی مجدد رابط Noir | 1.1.0 | تمام |
 | رفع باگ QA | 1.1.1 | تمام |
 | رفع Pause→Resume + آیکون SVG | 1.1.2 | تمام |
+| اعلان دانلود + HyperIsland | 1.2.0 | تمام |
 
 ## فاز ۴ (نسخه 0.4.0) چه دارد؟
 - ویدیو و MP3 مثل اصل: چسباندن/اشتراک‌گذاری لینک صفحه، بررسی با yt-dlp داخلی (همان ۱۸۰۰+ سایت اصل)، انتخاب کیفیت MP4 تا بهترین موجود و MP3/M4A/Opus/FLAC، زیرنویس (تعبیه و/یا فایل کنار ویدیو، زبان و خودکار)، فصل‌بندی، تصویر بندانگشتی و فراداده، SponsorBlock (خاموش/علامت‌گذاری فصل/حذف)، فهرست پخش با انتخاب ویدیوها، «فقط یک بخش»، شتاب‌دهی با موتور چنداتصاله برای فرمت‌های مستقیم و برگشت به yt-dlp هنگام خطا؛ کوکی/هدر/پروکسی فاز ۲ اعمال می‌شود
@@ -82,7 +90,7 @@
 
 ```bash
 bash tests/run-tests.sh   # تست موتور دانلود
-bash build.sh             # خروجی: build/prism-android-v1.1.2.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
+bash build.sh             # خروجی: build/prism-android-v1.2.0.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
 ```
 
 در گیت‌هاب هم با هر push، ورک‌فلو `.github/workflows/build.yml` تست و بیلد را اجرا و APK را به‌عنوان artifact می‌گذارد؛ با تگ نسخه (`v*`) APK به Release وصل می‌شود.
@@ -101,6 +109,13 @@ bash build.sh             # خروجی: build/prism-android-v1.1.2.apk (yt-dlp/f
 # Prism for Android
 
 Android port of [Prism](https://github.com/FortoGraphy/prism-download-manager), the open-source IDM alternative — personal use, same features, settings and defaults as upstream, with a black/lime "Noir" interface (v1.1.0 redesign per Sepehr's reference photos). arm64 only, Android 10+.
+
+## v1.2.0 — Download notifications + Xiaomi HyperIsland
+- Notification system rebuilt. Root cause of "doesn't work at all": the channel was created at IMPORTANCE_LOW and Android never lets an app raise it afterwards — on HyperOS that means a silent/minimized notification. Fresh silent DEFAULT-importance channels replace it; the legacy channel is deleted.
+- Notification and app now share one live source of truth (engine bytes/speed); the notification previously read the DB and lagged behind. Percent, size, speed and ETA refresh every second; actions are state-correct (Pause while running, Resume while paused) and work from the shade exactly like in-app.
+- Several downloads: one summary + grouped per-download notifications. Paused downloads keep a resumable notification. Completion tap opens the file; error has Retry and tap opens details.
+- If notification permission is off, a banner on the main screen offers a one-tap fix; permission is requested at the first download.
+- Xiaomi HyperIsland: on Xiaomi/Redmi/POCO the download notification also carries the focus-island payload (circular progress, speed, pause/resume). Rendering depends on Xiaomi's per-app focus-notification permission; Settings > Background & permissions shows the real status with deep links to Xiaomi settings and autostart. Elsewhere the rich standard notification is used; Android 16 gets Live Updates attributes.
 
 ## v1.1.2 — Pause→Resume fix and real SVG icons
 - Fixed "pause, then resume won't download": a Resume tap while the old run was still winding down was silently dropped; resume intent is now remembered and the download restarts itself. Resume during connecting no longer spawns a second engine, empty ETag validators no longer restart from zero, pause during connecting no longer wipes the checkpoint, and the rate limiter can no longer deadlock.
@@ -174,7 +189,7 @@ Needs JDK 17 and the Android SDK (build-tools 34, platform android-34). No Gradl
 
 ```bash
 bash tests/run-tests.sh
-bash build.sh   # -> build/prism-android-v1.1.2.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
+bash build.sh   # -> build/prism-android-v1.2.0.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) runs tests + build on every push, uploads the APK as an artifact, and attaches it to a Release on version tags (`v*`).

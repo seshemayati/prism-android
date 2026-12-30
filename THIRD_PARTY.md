@@ -137,3 +137,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## Xiaomi HyperIsland focus-notification payload format
+
+The `miui.focus.param` JSON shape, `miui.focus.pics` / `miui.focus.actions`
+bundle conventions and the canShowFocus check follow Xiaomi's
+focus-notification protocol as documented by the open-source
+HyperIsland ToolKit (https://github.com/D4vidDf/HyperIsland-ToolKit).
+No ToolKit code is included; the payload builder
+(`core/HyperIslandPayload.java`) is original code written from the
+documented format.

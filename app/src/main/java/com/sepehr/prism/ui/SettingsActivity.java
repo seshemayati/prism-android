@@ -21,7 +21,9 @@ import com.sepehr.prism.send.LocalSend;
 import com.sepehr.prism.send.SendEngine;
 import com.sepehr.prism.service.HfApi;
 import com.sepehr.prism.i18n.I18n;
+import com.sepehr.prism.service.HyperIsland;
 import com.sepehr.prism.service.Manager;
+import com.sepehr.prism.service.Notify;
 import java.util.*;
 
 /**
@@ -480,6 +482,47 @@ public final class SettingsActivity extends Activity {
                 if (Build.VERSION.SDK_INT >= 33)
                     requestPermissions(new String[]{
                             Manifest.permission.POST_NOTIFICATIONS}, 7);
+            });
+        buttonRow(i18n.t("Notification settings"), R.drawable.ic_bell, () -> {
+            try { startActivity(Notify.notificationSettingsIntent(this)); }
+            catch (Exception ignored) {}
+        });
+        // Xiaomi HyperIsland (focus notifications): payload is always
+        // sent on Xiaomi devices; rendering needs Xiaomi's per-app
+        // focus permission, so show the real status + deep link.
+        switchRow(i18n.t("HyperIsland (Xiaomi)"), settings.hyperIsland(),
+                v -> settings.put("general.hyperIsland", v));
+        HyperIsland.Status island = HyperIsland.status(this);
+        String islandNote;
+        switch (island) {
+            case SUPPORTED:
+                islandNote = i18n.t("Supported on this device")
+                        + (HyperIsland.hyperOsVersion().isEmpty() ? ""
+                                : " · HyperOS " + HyperIsland.hyperOsVersion());
+                break;
+            case PERMISSION_OFF:
+                islandNote = i18n.t("Focus notifications are off for Prism "
+                        + "— allow them in Xiaomi settings to see the island.");
+                break;
+            case NO_ISLAND:
+                islandNote = i18n.t("This Xiaomi device does not report "
+                        + "island support; the normal notification is used.");
+                break;
+            default:
+                islandNote = i18n.t("Only on Xiaomi / Redmi / POCO phones "
+                        + "with HyperOS.");
+        }
+        note(islandNote);
+        if (HyperIsland.isXiaomi())
+            buttonRow(i18n.t("Xiaomi notification settings"),
+                    R.drawable.ic_sparkles, () -> {
+                        try { startActivity(HyperIsland.settingsIntent(this)); }
+                        catch (Exception ignored) {}
+                    });
+        if (HyperIsland.isXiaomi())
+            buttonRow(i18n.t("Xiaomi autostart"), R.drawable.ic_zap, () -> {
+                try { startActivity(Notify.autostartIntent(this)); }
+                catch (Exception ignored) {}
             });
         PowerManager pm = getSystemService(PowerManager.class);
         boolean batteryOk = pm == null

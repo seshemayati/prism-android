@@ -48,6 +48,8 @@ public final class MainActivity extends Activity implements Manager.Observer {
     private static final int REQ_TORRENT = 43;
     private boolean clipboardChecked;
     private TextView emptyView;
+    private LinearLayout notifBanner;
+    private boolean notifAskedThisSession;
     private LinearLayout emptyBox;
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private boolean refreshPending;
@@ -59,9 +61,7 @@ public final class MainActivity extends Activity implements Manager.Observer {
         manager = Manager.get(this);
         manager.recover();
         Scheduler.rescheduleAll(this);
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+        Notify.ensureChannels(this);
         buildUi();
         manager.addObserver(this);
         handleIntent(getIntent());
@@ -177,6 +177,27 @@ public final class MainActivity extends Activity implements Manager.Observer {
         }
         chipScroll.addView(chips);
         main.addView(chipScroll, Ui.matchWrap());
+
+        // Notification permission banner: shown only while notifications
+        // are actually invisible (permission denied / channel off), with
+        // a one-tap fix. Without this the download notification silently
+        // never appears on Android 13+/HyperOS.
+        notifBanner = Ui.card(this);
+        TextView bannerText = Ui.text(this, th,
+                i18n.t("Notifications are off — download progress and "
+                        + "completion notices won't show."),
+                Theme.TEXT_SM, th.textPrimary, true);
+        notifBanner.addView(bannerText, Ui.matchWrap());
+        Button bannerBtn = Ui.primaryButton(this, th,
+                i18n.t("Allow notifications"), R.drawable.ic_bell);
+        bannerBtn.setOnClickListener(v -> requestNotificationPermission(true));
+        LinearLayout.LayoutParams bannerBtnLp = Ui.matchWrap();
+        bannerBtnLp.topMargin = Ui.dp(this, 10);
+        notifBanner.addView(bannerBtn, bannerBtnLp);
+        LinearLayout.LayoutParams bannerLp = Ui.matchWrap();
+        bannerLp.topMargin = Ui.dp(this, 14);
+        notifBanner.setVisibility(View.GONE);
+        main.addView(notifBanner, bannerLp);
 
         // Stat cards: total speed + sparkline, active/finished counts.
         LinearLayout stats = Ui.row(this);
@@ -660,14 +681,59 @@ public final class MainActivity extends Activity implements Manager.Observer {
     }
 
     // ------------------------------------------------------------------ list
+    private void updateNotifBanner(List<DownloadItem> all) {
+        if (notifBanner == null) return;
+        boolean visible = Notify.visible(this)
+                && manager.settings().notifications();
+        notifBanner.setVisibility(visible ? View.GONE : View.VISIBLE);
+        // First active download is the right moment to ask (once per
+        // session, and only if the system will still show the dialog).
+        if (!visible && !notifAskedThisSession
+                && Build.VERSION.SDK_INT >= 33
+                && !Notify.permissionGranted(this)) {
+            boolean anyActive = false;
+            for (DownloadItem d : all) if (d.isActive()) { anyActive = true; break; }
+            if (anyActive) {
+                notifAskedThisSession = true;
+                requestNotificationPermission(false);
+            }
+        }
+    }
+
+    private void requestNotificationPermission(boolean fromBanner) {
+        if (Build.VERSION.SDK_INT >= 33 && !Notify.permissionGranted(this)) {
+            boolean askedBefore = "true".equals(
+                    manager.db().setting("general.notifAsked", "false"));
+            if (!askedBefore || shouldShowRequestPermissionRationale(
+                    Manifest.permission.POST_NOTIFICATIONS)) {
+                manager.settings().put("general.notifAsked", true);
+                requestPermissions(new String[]{
+                        Manifest.permission.POST_NOTIFICATIONS}, 7);
+                return;
+            }
+            // Permanently denied: the dialog will not show again.
+            if (fromBanner) {
+                try { startActivity(Notify.notificationSettingsIntent(this)); }
+                catch (Exception ignored) {}
+            }
+        } else if (fromBanner) {
+            // Permission granted but channel/app toggle off (MIUI).
+            try { startActivity(Notify.notificationSettingsIntent(this)); }
+            catch (Exception ignored) {}
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 7) refresh();
+    }
+
     private void refresh() {
         refreshPending = false;
-        List<DownloadItem> all = manager.db().downloads();
-        // merge live speed from engines
-        for (DownloadItem d : all) {
-            com.sepehr.prism.engine.Runner e = manager.engine(d.id);
-            if (e != null) { d.speedBps = e.speedBps(); d.downloaded = e.downloaded(); d.activeConnections = e.activeConnections(); }
-        }
+        // Single source of truth shared with notifications.
+        List<DownloadItem> all = manager.liveItems();
+        updateNotifBanner(all);
         visible = ListPrep.visible(all, filter, query,
                 manager.settings().sortBy());
         adapter.notifyDataSetChanged();
