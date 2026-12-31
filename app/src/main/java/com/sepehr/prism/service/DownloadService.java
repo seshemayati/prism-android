@@ -50,6 +50,9 @@ public final class DownloadService extends Service implements Manager.Observer {
     private PowerManager.WakeLock wakeLock;
     /** notifId -> last posted signature (skip identical re-posts). */
     private final Map<Integer, String> signatures = new HashMap<>();
+    /** notifId -> last post time / last state key (1 update/sec cap). */
+    private final Map<Integer, Long> lastPostAt = new HashMap<>();
+    private final Map<Integer, String> lastStateKey = new HashMap<>();
     /** Child notification ids currently posted by reconcile(). */
     private final Set<Integer> postedChildren = new HashSet<>();
     /** Paused downloads whose notification the user cancelled/dismissed:
@@ -73,8 +76,7 @@ public final class DownloadService extends Service implements Manager.Observer {
         // startForegroundService() contract: startForeground() within a
         // few seconds, with the REAL notification when work is active
         // (placeholder only until the first reconcile, same tick).
-        reconcile();
-        if (!foreground) ensureForeground(placeholderNotification());
+        if (!reconcile() && !foreground) satisfyFgsContractAndStop();
         handler.postDelayed(tick, 1000);
     }
 
@@ -85,7 +87,7 @@ public final class DownloadService extends Service implements Manager.Observer {
             if (shouldStop()) {
                 stopForeground(true);
                 foreground = false;
-                signatures.remove(Notify.ID_SUMMARY);
+                signatures.remove(Notify.ID_SUMMARY); lastPostAt.remove(Notify.ID_SUMMARY); lastStateKey.remove(Notify.ID_SUMMARY);
                 stopSelf();
                 return;
             }
@@ -135,13 +137,21 @@ public final class DownloadService extends Service implements Manager.Observer {
             long id = intent.getLongExtra("id", -1);
             switch (intent.getAction()) {
                 case ACTION_PAUSE: if (id >= 0) manager.pause(id); break;
-                case ACTION_RESUME: if (id >= 0) manager.resume(id); break;
+                case ACTION_RESUME:
+                    if (id >= 0) { dismissedPaused.remove(id); manager.resume(id); }
+                    break;
                 case ACTION_CANCEL:
                     if (id >= 0) {
+                        // Cancel = stop + notification GONE. Remember the
+                        // dismissal so reconcile/late progress callbacks
+                        // cannot resurrect it (the reported bug: cancel
+                        // left the notification sitting in the shade).
+                        // Cleared only by an explicit Resume/start.
                         dismissedPaused.add(id);
-                        manager.pause(id);
+                        manager.cancel(id);
                         Notify.cancel(this, Notify.idFor(id));
                         signatures.remove(Notify.idFor(id));
+                        lastPostAt.remove(Notify.idFor(id));
                         postedChildren.remove(Notify.idFor(id));
                     }
                     break;
@@ -149,11 +159,14 @@ public final class DownloadService extends Service implements Manager.Observer {
                 case ACTION_RESUME_ALL: manager.startAll(); break;
             }
         }
-        reconcile();
+        boolean anyWork = reconcile();
         // Every startForegroundService() call must be answered with
-        // startForeground(), even if work turns out to be paused-only;
-        // the tick stops the service again in that case.
-        if (!foreground) ensureForeground(placeholderNotification());
+        // startForeground(), even if work turns out to be paused-only.
+        // But re-posting a placeholder after Cancel resurrected the
+        // notification the user just dismissed (reported bug), so when
+        // nothing is left: satisfy the contract, remove it, stop.
+        if (!foreground && anyWork) ensureForeground(placeholderNotification());
+        else if (!foreground) satisfyFgsContractAndStop();
         return START_STICKY;
     }
 
@@ -245,8 +258,9 @@ public final class DownloadService extends Service implements Manager.Observer {
      * Desired set: active (downloading/connecting), queued and paused
      * downloads. Completed/failed/trashed children are cancelled.
      */
-    private void reconcile() {
-        if (manager == null) return;
+    /** True when any download notification should exist. */
+    private boolean reconcile() {
+        if (manager == null) return false;
         List<DownloadItem> items = manager.liveItems();
         List<DownloadItem> active = new ArrayList<>();
         List<DownloadItem> waiting = new ArrayList<>(); // queued + paused
@@ -255,7 +269,19 @@ public final class DownloadService extends Service implements Manager.Observer {
             else if (d.status.equals("queued") || d.status.equals("paused"))
                 waiting.add(d);
         }
-        for (DownloadItem d : active) dismissedPaused.remove(d.id);
+        // A dismissed (cancelled) download stays dismissed while it is
+        // winding down or paused; only a genuine new run (active and
+        // not pausing, e.g. Resume tapped in-app) clears it. The old
+        // unconditional clear resurrected cancelled notifications on
+        // the very next reconcile.
+        for (DownloadItem d : active)
+            if (!manager.isPausing(d.id)
+                    && (d.status.equals("downloading")
+                        || d.status.equals("connecting")))
+                dismissedPaused.remove(d.id);
+        active.removeIf(d -> dismissedPaused.contains(d.id)
+                && manager.isPausing(d.id));
+        waiting.removeIf(d -> dismissedPaused.contains(d.id));
         boolean anyWork = !active.isEmpty() || !waiting.isEmpty();
         Set<Integer> desired = new HashSet<>();
 
@@ -264,9 +290,9 @@ public final class DownloadService extends Service implements Manager.Observer {
             if (foreground) {
                 stopForeground(true);
                 foreground = false;
-                signatures.remove(Notify.ID_SUMMARY);
+                signatures.remove(Notify.ID_SUMMARY); lastPostAt.remove(Notify.ID_SUMMARY); lastStateKey.remove(Notify.ID_SUMMARY);
             }
-            return;
+            return false;
         }
 
         if (active.size() == 1 && waiting.isEmpty()) {
@@ -297,7 +323,7 @@ public final class DownloadService extends Service implements Manager.Observer {
             if (foreground) {
                 stopForeground(true);
                 foreground = false;
-                signatures.remove(Notify.ID_SUMMARY);
+                signatures.remove(Notify.ID_SUMMARY); lastPostAt.remove(Notify.ID_SUMMARY); lastStateKey.remove(Notify.ID_SUMMARY);
             }
             for (DownloadItem d : waiting) {
                 if (dismissedPaused.contains(d.id)) continue;
@@ -307,6 +333,22 @@ public final class DownloadService extends Service implements Manager.Observer {
             }
         }
         cancelStaleChildren(desired);
+        // Foreground only while something actually runs; paused-only
+        // notifications are plain and must not gain a placeholder summary.
+        return !active.isEmpty();
+    }
+
+    /** startForegroundService() contract without leaving a notification
+     *  behind: post, immediately remove, stop. */
+    private void satisfyFgsContractAndStop() {
+        ensureForeground(placeholderNotification());
+        stopForeground(true);
+        foreground = false;
+        signatures.remove(Notify.ID_SUMMARY);
+        lastPostAt.remove(Notify.ID_SUMMARY);
+        lastStateKey.remove(Notify.ID_SUMMARY);
+        Notify.cancel(this, Notify.ID_SUMMARY);
+        if (shouldStop()) stopSelf();
     }
 
     private void cancelStaleChildren(Set<Integer> desired) {
@@ -321,17 +363,31 @@ public final class DownloadService extends Service implements Manager.Observer {
     }
 
     private String signature(DownloadItem d, boolean primary) {
-        return d.id + "|" + d.status + "|" + d.downloaded + "|" + d.totalSize
-                + "|" + d.speedBps + "|" + primary
+        // Quantized on purpose: raw downloaded bytes/speed changed on
+        // every 250ms progress callback, so the "skip identical" check
+        // never skipped and notifications re-posted back-to-back
+        // (reported spam). Percent + 64KiB speed buckets are what the
+        // user can actually see change.
+        int pct = d.totalSize > 0 ? (int) d.percent() : -1;
+        long speedBucket = d.speedBps / 65536;
+        return stateKey(d) + "|" + pct + "|" + speedBucket + "|" + primary
                 + "|" + manager.settings().hyperIsland();
+    }
+
+    /** State part of a signature: changes post immediately, progress
+     *  within the same state is capped at 1 update/second. */
+    private String stateKey(DownloadItem d) {
+        return d.id + "|" + d.status + "|" + manager.isPausing(d.id)
+                + "|" + manager.isRunning(d.id);
     }
 
     private String summarySignature(List<DownloadItem> active,
                                     List<DownloadItem> waiting) {
         StringBuilder s = new StringBuilder("sum");
         for (DownloadItem d : active)
-            s.append('|').append(d.id).append(':').append(d.downloaded)
-             .append(':').append(d.speedBps);
+            s.append('|').append(d.id).append(':')
+             .append(d.totalSize > 0 ? (int) d.percent() : -1)
+             .append(':').append(d.speedBps / 65536);
         s.append("|w").append(waiting.size());
         return s.toString();
     }
@@ -359,6 +415,7 @@ public final class DownloadService extends Service implements Manager.Observer {
                 .setContentIntent(detailsIntent(d.id))
                 .setOngoing(running)
                 .setOnlyAlertOnce(true)
+                .setDeleteIntent(serviceIntent(ACTION_CANCEL, d.id))
                 .setShowWhen(false);
         if (primary) b.setGroupSummary(false);
         else b.setGroup(Notify.GROUP);
@@ -502,11 +559,32 @@ public final class DownloadService extends Service implements Manager.Observer {
 
     private void post(int id, Notification n, String signature) {
         if (signature != null && signature.equals(signatures.get(id))) return;
+        // Hard cap: at most one update per second per notification.
+        // State transitions (pause/resume/complete: the part before the
+        // first '|' groups) post immediately; pure progress within a
+        // state waits for the 1s tick, which re-reconciles anyway.
+        long now = System.currentTimeMillis();
+        String state = null;
+        if (signature != null) {
+            // child signature: id|status|pausing|running|pct|...
+            // summary/done/error signatures have no such prefix; treat
+            // the whole string as state (always immediate).
+            String[] parts = signature.split("\\|", 5);
+            state = parts.length == 5 && parts[0].matches("[0-9]+")
+                    ? parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3]
+                    : signature;
+        }
+        Long last = lastPostAt.get(id);
+        if (last != null && now - last < 1000
+                && state != null && state.equals(lastStateKey.get(id)))
+            return;
         NotificationManager nm = Notify.manager(this);
         if (nm == null) return;
         try {
             nm.notify(id, n);
             signatures.put(id, signature);
+            lastPostAt.put(id, now);
+            lastStateKey.put(id, state);
         } catch (Exception ignored) {}
     }
 

@@ -213,3 +213,46 @@ notification, completion cancels child + posts completed, error Retry,
 HyperIsland extras on Xiaomi, denied-permission banner). Full JVM suite
 pass. Unverified on device: actual island rendering (Xiaomi focus
 permission/whitelist), MIUI shade behaviour, Live Updates capsule.
+
+## v1.2.1 follow-up — notification spam/cancel, stuck pause, emulator
+
+Device reports: notifications arriving back-to-back and staying after
+cancel; in-app Pause stranding the download paused. Root causes:
+(1) notification signature contained raw bytes/speed, so the
+skip-identical check never skipped at 250ms progress cadence;
+(2) after Cancel, onStartCommand re-posted a placeholder foreground
+notification and reconcile cleared the dismissal for still-active
+items, resurrecting it; (3) pause was only recorded in the terminal
+callback, so a runner stuck winding down left the row "downloading",
+the card showing Resume, and Resume taps accumulating in
+pendingResume with nothing to consume them.
+
+Fixes: quantized signatures + 1 update/sec cap per notification
+(state transitions immediate); cancel suppresses until explicit
+resume, removes child+summary, deleteIntent wired, FGS contract
+satisfied without leaving a placeholder; pause recorded immediately
+plus a 4s watchdog detaching a stuck runner (late callbacks ignored
+by strict identity claim). Regression: qa.PauseCancelNotificationTest
+(Robolectric) — spam cap, cancel dismissal, no resurrection, stuck
+runner watchdog. Maestro flows (.maestro/) + GitHub Actions emulator
+workflow (.github/workflows/android-test.yml, KVM runners) added;
+workflow file must be added once via GitHub web UI.
+
+### Emulator run (v1.2.1, actually booted here)
+
+No KVM in this VM and modern emulator refuses x86_64 without accel and
+arm64 on x86_64 host; ARM TCG images stalled in DisplayManager. What
+worked: emulator 30.5.3, API 29 x86_64 default image, -no-accel,
+swiftshader_indirect, headless, x86_64 test-variant APK
+(PRISM_TEST_X86=1, shipped APK stays arm64). Booted to
+sys.boot_completed=1, installed, launched, and drove real flows
+against a throttled local HTTP server (Range/ETag): add download,
+progress + grouped notification in dumpsys/shade, in-app Pause/Resume,
+completion dialog, details screen, Settings. Screenshots in
+qa-1.2.1-emu/ (outside repo). Two extra bugs found and fixed from the
+emulator: (1) Add-dialog "Start download" pill squeezed to "S..." —
+primary button now full-width with Cancel/Later below; (2) list
+rebound ~3x/second on progress ticks, eating taps and blocking scroll
+(Pause/card taps lost — part of the stuck-pause report) — rebind now
+signature-gated, card click bound directly. Logcat: no FATAL
+EXCEPTION from the app during the run.

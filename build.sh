@@ -60,8 +60,10 @@ fetch_tool() { # name sha256
     || { echo "SHA-256 mismatch for $file" >&2; exit 1; }
   echo "verified $1-$TOOL_VERSION.aar sha256=$2"
 }
-fetch_tool library "$LIBRARY_SHA256"
-fetch_tool ffmpeg "$FFMPEG_SHA256"
+if [ "${PRISM_TEST_X86:-}" != "1" ]; then
+  fetch_tool library "$LIBRARY_SHA256"
+  fetch_tool ffmpeg "$FFMPEG_SHA256"
+fi
 
 SRC="app/src/main"
 # Adaptive-icon foreground is stored as base64 text (assets/icon/) so the
@@ -70,7 +72,7 @@ mkdir -p "$SRC/res/mipmap-xxxhdpi"
 base64 -d assets/icon/ic_launcher_foreground.png.b64 \
   > "$SRC/res/mipmap-xxxhdpi/ic_launcher_foreground.png"
 OUT="build"
-OUT_APK="${OUT_APK:-$OUT/prism-android-v1.2.0.apk}"
+OUT_APK="${OUT_APK:-$OUT/prism-android-v1.2.1.apk}"
 # Keep the tool cache when it lives under build/.
 if [ "$TOOL_CACHE" = "$PWD/build/tool-cache" ]; then
   find "$OUT" -mindepth 1 -maxdepth 1 ! -name tool-cache \
@@ -82,6 +84,10 @@ mkdir -p "$OUT/gen" "$OUT/obj" "$OUT/dex" "$OUT/native/lib/arm64-v8a" \
   "$OUT/assets"
 
 echo "== stage native tools (arm64-v8a) =="
+if [ "${PRISM_TEST_X86:-}" = "1" ]; then
+  echo "PRISM_TEST_X86=1: skipping arm64 native tools (emulator test variant only; shipped APK stays arm64)"
+  cp -r "$SRC/assets/." "$OUT/assets/"
+else
 python3 - "$TOOL_CACHE" "$OUT" <<'PYEOF'
 import hashlib, pathlib, sys, zipfile
 cache, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
@@ -123,15 +129,26 @@ for aar in ("library-0.18.1.aar", "ffmpeg-0.18.1.aar"):
                 (out / "assets/ytdlp").write_bytes(data)
 PYEOF
 cp -r "$SRC/assets/." "$OUT/assets/"
+fi
 
 echo "== aapt2 compile =="
 aapt2 compile --dir "$SRC/res" -o "$OUT/compiled.zip"
 
 echo "== aapt2 link =="
-aapt2 link -I "$ANDROID_JAR" --manifest "$SRC/AndroidManifest.xml" \
+MANIFEST="$SRC/AndroidManifest.xml"
+MIN_SDK=29
+if [ -n "${PRISM_TEST_MIN_SDK:-}" ]; then
+  # Emulator-only variant (e.g. API 28 ARM image that boots under TCG);
+  # shipped APK always keeps minSdk 29.
+  MIN_SDK="$PRISM_TEST_MIN_SDK"
+  MANIFEST="$OUT/AndroidManifest.xml"
+  sed "s/android:minSdkVersion=\"29\"/android:minSdkVersion=\"$MIN_SDK\"/" \
+    "$SRC/AndroidManifest.xml" > "$MANIFEST"
+fi
+aapt2 link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
   -A "$OUT/assets" \
   -o "$OUT/unsigned.apk" "$OUT/compiled.zip" \
-  --min-sdk-version 29 --target-sdk-version 34 \
+  --min-sdk-version "$MIN_SDK" --target-sdk-version 34 \
   --auto-add-overlay --java "$OUT/gen"
 
 echo "== javac =="

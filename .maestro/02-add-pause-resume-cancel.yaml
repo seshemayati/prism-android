@@ -1,0 +1,20 @@
+appId: com.sepehr.prism
+# Requires PRISM_TEST_URL env (local HTTP server file) passed by CI:
+#   maestro test -e PRISM_TEST_URL=http://10.0.2.2:8765/test.bin .maestro/02-add-pause-resume-cancel.yaml
+---
+- launchApp
+- tapOn:
+    description: "Add URL"
+- tapOn: "URL"
+- inputText: ${PRISM_TEST_URL}
+- tapOn: "Download"
+- assertVisible: "Pause"
+- takeScreenshot: 02-downloading
+- tapOn: "Pause"
+- assertVisible: "Resume"
+- takeScreenshot: 03-paused
+- tapOn: "Resume"
+- assertVisible: "Pause"
+- takeScreenshot: 04-resumed
+- tapOn: "Pause"
+- assertVisible: "Resume"

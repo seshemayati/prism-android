@@ -1,0 +1,5 @@
+appId: com.sepehr.prism
+---
+- launchApp
+- assertVisible: "Prism"
+- takeScreenshot: 01-main

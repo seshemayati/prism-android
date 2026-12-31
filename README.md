@@ -2,6 +2,13 @@
 
 نسخه اندرویدی [Prism](https://github.com/FortoGraphy/prism-download-manager) — دانلودمنیجر متن‌باز و جایگزین IDM — برای استفاده شخصی، با همان قابلیت‌ها، تنظیمات و پیش‌فرض‌های نسخه دسکتاپ و رابط «Noir» مشکی/لیمویی (طراحی مجدد نسخه 1.1.0 طبق عکس‌های مرجع سپهر). فقط arm64، اندروید ۱۰ به بالا.
 
+## نسخه 1.2.1 — رفع اسپم اعلان، کنسل و گیرکردن Pause + تست شبیه‌ساز
+- اعلان دیگر پشت سر هم نمی‌آید: امضای اعلان کوانتیزه شد (درصد و بازه سرعت) و سقف سخت یک به‌روزرسانی در ثانیه برای هر اعلان گذاشته شد؛ تغییر وضعیت (توقف/ادامه/پایان) فوری است
+- کنسل واقعاً اعلان را می‌برد: قبلاً بعد از کنسل، سرویس یک اعلان جایگزین (placeholder) دوباره پست می‌کرد و اعلان می‌ماند؛ حالا کنسل اعلان فرزند و خلاصه را حذف می‌کند و کال‌بک‌های دیررس پیشرفت نمی‌توانند برش گردانند. کشیدن اعلان متوقف هم همین کار را می‌کند
+- گیرکردن روی Pause رفع شد: توقف حالا همان لحظه در دیتابیس ثبت می‌شود و اگر موتور دانلود در جمع‌شدن گیر کند (خواندن بلاک‌شده)، نگهبان بعد از ۴ ثانیه جداش می‌کند تا «ادامه» واقعاً راه بیفتد؛ قبلاً ضربه ادامه در صف انتظار گم می‌شد
+- شبیه‌ساز واقعاً همین‌جا بالا آمد و تست شد (اندروید ۱۰، x86_64، بدون شتاب‌دهنده): افزودن دانلود از سرور محلی، پیشرفت و اعلان گروه‌بندی‌شده، توقف/ادامه داخل برنامه، پایان دانلود، جزئیات و تنظیمات. دو باگ اضافه هم از شبیه‌ساز پیدا و رفع شد: دکمه «شروع دانلود» در پنجره افزودن فشرده می‌شد و فهرست هنگام دانلود آن‌قدر بازسازی می‌شد که ضربه‌ها (توقف/بازکردن کارت) گم می‌شدند و اسکرول نمی‌شد
+- تست شبیه‌ساز: جریان‌های Maestro در `.maestro/` و ورک‌فلو `.github/workflows/android-test.yml` اضافه شد تا در GitHub Actions (که KVM دارد) اپ روی شبیه‌ساز بالا بیاید و سناریوهای افزودن دانلود/توقف/ادامه/کنسل/همه لینک‌ها/تنظیمات اجرا شوند. توجه: فایل ورک‌فلو را یک بار باید از وب‌سایت GitHub اضافه کنی (دسترسی برنامه Muse به ورک‌فلوها محدود است)؛ بعد از آن هر پوش تست می‌شود
+
 ## نسخه 1.2.0 — اعلان دانلود و HyperIsland شیائومی
 - اعلان دانلود از نو ساخته شد. علت «کلاً کار نمی‌کند»: کانال اعلان با اهمیت پایین (LOW) ساخته شده بود و اندروید اجازه بالا بردنش را نمی‌دهد؛ روی HyperOS یعنی اعلان مخفی/بی‌صدا. حالا کانال‌های تازه با اهمیت معمولی (بی‌صدا) ساخته می‌شوند و کانال قدیمی حذف می‌شود
 - اعلان و برنامه همگام شدند: هر دو از یک منبع زنده (بایت/سرعت موتور) می‌خوانند؛ قبلاً اعلان از دیتابیس می‌خواند و درصد/سرعتش عقب بود. درصد، حجم، سرعت و زمان باقی‌مانده هر ثانیه به‌روز می‌شود؛ دکمه‌ها درست‌اند (هنگام دانلود «توقف»، هنگام توقف «ادامه») و از اعلان هم مثل داخل برنامه کار می‌کنند
@@ -47,6 +54,7 @@
 | رفع باگ QA | 1.1.1 | تمام |
 | رفع Pause→Resume + آیکون SVG | 1.1.2 | تمام |
 | اعلان دانلود + HyperIsland | 1.2.0 | تمام |
+| رفع اسپم/کنسل اعلان + گیر Pause + تست شبیه‌ساز | 1.2.1 | تمام |
 
 ## فاز ۴ (نسخه 0.4.0) چه دارد؟
 - ویدیو و MP3 مثل اصل: چسباندن/اشتراک‌گذاری لینک صفحه، بررسی با yt-dlp داخلی (همان ۱۸۰۰+ سایت اصل)، انتخاب کیفیت MP4 تا بهترین موجود و MP3/M4A/Opus/FLAC، زیرنویس (تعبیه و/یا فایل کنار ویدیو، زبان و خودکار)، فصل‌بندی، تصویر بندانگشتی و فراداده، SponsorBlock (خاموش/علامت‌گذاری فصل/حذف)، فهرست پخش با انتخاب ویدیوها، «فقط یک بخش»، شتاب‌دهی با موتور چنداتصاله برای فرمت‌های مستقیم و برگشت به yt-dlp هنگام خطا؛ کوکی/هدر/پروکسی فاز ۲ اعمال می‌شود
@@ -90,7 +98,7 @@
 
 ```bash
 bash tests/run-tests.sh   # تست موتور دانلود
-bash build.sh             # خروجی: build/prism-android-v1.2.0.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
+bash build.sh             # خروجی: build/prism-android-v1.2.1.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
 ```
 
 در گیت‌هاب هم با هر push، ورک‌فلو `.github/workflows/build.yml` تست و بیلد را اجرا و APK را به‌عنوان artifact می‌گذارد؛ با تگ نسخه (`v*`) APK به Release وصل می‌شود.
@@ -109,6 +117,13 @@ bash build.sh             # خروجی: build/prism-android-v1.2.0.apk (yt-dlp/f
 # Prism for Android
 
 Android port of [Prism](https://github.com/FortoGraphy/prism-download-manager), the open-source IDM alternative — personal use, same features, settings and defaults as upstream, with a black/lime "Noir" interface (v1.1.0 redesign per Sepehr's reference photos). arm64 only, Android 10+.
+
+## v1.2.1 — Notification spam/cancel + stuck Pause fixes, emulator tests
+- Notifications no longer arrive back-to-back: signatures are quantized (percent + speed buckets) with a hard cap of one update per second per notification; state changes still post immediately
+- Cancel really dismisses: the service used to re-post a placeholder after cancel, leaving the notification in the shade; cancel now removes child + summary and late progress callbacks cannot resurrect it
+- Stuck Pause fixed: pause is recorded immediately and a watchdog detaches a runner stuck winding down after 4s so Resume actually restarts; previously the Resume tap was lost
+- Emulator actually booted and driven here (API 29 x86_64, software mode): add download from a local server, progress + grouped notification, in-app Pause/Resume, completion, details, Settings. Two extra bugs found in the emulator and fixed: squeezed "Start download" button in the Add dialog, and list rebinding on every progress tick eating taps/scroll
+- Emulator testing: Maestro flows in `.maestro/` plus `.github/workflows/android-test.yml` (GitHub Actions has KVM). Add the workflow file once via the GitHub web UI (the Muse GitHub App cannot push workflow files), then every push is emulator-tested
 
 ## v1.2.0 — Download notifications + Xiaomi HyperIsland
 - Notification system rebuilt. Root cause of "doesn't work at all": the channel was created at IMPORTANCE_LOW and Android never lets an app raise it afterwards — on HyperOS that means a silent/minimized notification. Fresh silent DEFAULT-importance channels replace it; the legacy channel is deleted.
@@ -189,7 +204,7 @@ Needs JDK 17 and the Android SDK (build-tools 34, platform android-34). No Gradl
 
 ```bash
 bash tests/run-tests.sh
-bash build.sh   # -> build/prism-android-v1.2.0.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
+bash build.sh   # -> build/prism-android-v1.2.1.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) runs tests + build on every push, uploads the APK as an artifact, and attaches it to a Release on version tags (`v*`).

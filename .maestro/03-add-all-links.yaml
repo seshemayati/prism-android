@@ -1,0 +1,9 @@
+appId: com.sepehr.prism
+---
+- launchApp
+- tapOn:
+    description: "More options"
+- tapOn: "Add all links"
+- assertVisible: "Add all links"
+- takeScreenshot: 05-all-links
+- back

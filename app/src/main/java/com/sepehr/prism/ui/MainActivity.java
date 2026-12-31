@@ -53,6 +53,7 @@ public final class MainActivity extends Activity implements Manager.Observer {
     private LinearLayout emptyBox;
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private boolean refreshPending;
+    private String lastListSignature = "";
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -736,7 +737,20 @@ public final class MainActivity extends Activity implements Manager.Observer {
         updateNotifBanner(all);
         visible = ListPrep.visible(all, filter, query,
                 manager.settings().sortBy());
-        adapter.notifyDataSetChanged();
+        // Emulator QA: notifyDataSetChanged on every progress tick rebound
+        // cards ~3x/second and ate taps (Pause/card click lost, list would
+        // not scroll). Only rebind when something visible actually changed:
+        // id, status, whole percent, or speed bucket.
+        StringBuilder sig = new StringBuilder(filter).append('|').append(query);
+        for (DownloadItem d : visible) {
+            sig.append('|').append(d.id).append(':').append(d.status).append(':')
+               .append(d.totalSize > 0 ? (d.downloaded * 100 / d.totalSize) : -1)
+               .append(':').append(d.speedBps / 65536);
+        }
+        if (!sig.toString().equals(lastListSignature)) {
+            lastListSignature = sig.toString();
+            adapter.notifyDataSetChanged();
+        }
         if (emptyBox != null) {
             emptyBox.setVisibility(visible.isEmpty() ? View.VISIBLE : View.GONE);
             emptyView.setText(emptyText());
@@ -897,6 +911,10 @@ public final class MainActivity extends Activity implements Manager.Observer {
                 h.action.setOnClickListener(v -> openFile(d));
             }
             h.more.setOnClickListener(v -> showItemMenu(v, d));
+            // Focusable children (Pause/more) block ListView item clicks;
+            // bind the card itself so tapping it always opens details.
+            card.setOnClickListener(v -> openDetails(d));
+            card.setOnLongClickListener(v -> { showItemMenu(v, d); return true; });
             h.bar.setFraction(d.totalSize > 0 ? (double) d.downloaded / d.totalSize : 0,
                     th.statusColor(d.status));
             h.meta.setText(metaLine(d));
@@ -1297,7 +1315,7 @@ public final class MainActivity extends Activity implements Manager.Observer {
         runOnUiThread(() -> {
             if (refreshPending) return;
             refreshPending = true;
-            refreshHandler.postDelayed(this::refresh, 300);
+            refreshHandler.postDelayed(this::refresh, 500);
         });
     }
     @Override public void onCompleted(DownloadItem item) {

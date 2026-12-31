@@ -252,6 +252,21 @@ public final class Manager {
             Runner e = engines.get(id);
             if (e != null && e.isRunning()) {
                 e.pause();
+                // Record the pause NOW, not only in the terminal
+                // callback: if the runner is stuck winding down (blocked
+                // read the close didn't wake, deadlocked worker), the row
+                // used to stay "downloading" forever, the card showed
+                // Paused with a Resume button whose tap only queued a
+                // pendingResume that nothing ever consumed — stuck paused,
+                // exactly as reported on device. UI + notification read
+                // this row, so they agree immediately.
+                DownloadItem d = db.download(id);
+                if (d != null && !d.status.equals("trashed")
+                        && !d.status.equals("completed")) {
+                    d.status = "paused"; d.speedBps = 0; db.update(d);
+                }
+                notifyChanged();
+                watchPausing(id, e);
             } else {
                 // Queued, connecting (async start not yet an engine), or
                 // a dead runner still in the map: record the pause in
@@ -262,6 +277,41 @@ public final class Manager {
                 }
             }
         }
+    }
+
+    /**
+     * Watchdog for a runner that never finishes pausing. Normal pause
+     * lands in well under a second (pause closes in-flight responses);
+     * if the same runner is still alive+pausing after 4s it is stuck
+     * (blocked socket read, native tool, protocol loop) and would strand
+     * the download paused forever with Resume taps piling into
+     * pendingResume. Force-detach it: the row goes paused (or straight
+     * back to queued when Resume was tapped meanwhile) and admission
+     * continues. The detached runner's late callbacks are ignored by
+     * claimTerminal's identity check, and its paused flag stops any
+     * further writes before they happen.
+     */
+    private void watchPausing(long id, Runner e) {
+        io.execute(() -> {
+            try { e.join(4000); } catch (InterruptedException ignored) {}
+            synchronized (Manager.this) {
+                if (engines.get(id) != e || !e.isRunning() || !e.isPausing())
+                    return; // paused normally, or a newer run owns it
+                engines.remove(id);
+                try { e.cancel(); } catch (Exception ignored) {}
+                DownloadItem d = db.download(id);
+                if (d != null && !d.status.equals("trashed")
+                        && !d.status.equals("completed")) {
+                    d.status = control.consumePendingResume(id)
+                            ? "queued" : "paused";
+                    d.speedBps = 0;
+                    db.update(d);
+                } else {
+                    control.clear(id);
+                }
+                notifyChanged(); pump();
+            }
+        });
     }
 
     /** True while an async start task is in flight (foreground service
@@ -1463,7 +1513,10 @@ public final class Manager {
             engines.remove(item.id);
             return true;
         }
-        return isCurrentRunner(item, self);
+        // Strict identity: a detached/stale runner (watchdog force-stop,
+        // replaced start) must never overwrite the row. The old
+        // "no current runner" fallback let exactly that happen.
+        return false;
     }
 
     /** Fresh row (captured item objects go stale across pause/resume). */

@@ -1,0 +1,8 @@
+appId: com.sepehr.prism
+---
+- launchApp
+- tapOn:
+    description: "Settings"
+- assertVisible: "Settings"
+- takeScreenshot: 06-settings
+- back

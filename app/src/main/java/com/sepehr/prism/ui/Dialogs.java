@@ -389,7 +389,7 @@ public final class Dialogs {
 
         AlertDialog dialog = builder(act, th).setView(scroll).create();
         dialogHolder[0] = dialog;
-        LinearLayout buttons = Ui.row(act);
+        LinearLayout buttons = Ui.column(act, 0);
         buttons.setPadding(Ui.dp(act, 20), Ui.dp(act, 8), Ui.dp(act, 20), Ui.dp(act, 16));
         Button cancel = Ui.ghostButton(act, th, i18n.t("Cancel"), R.drawable.ic_x);
         cancel.setOnClickListener(v -> dialog.dismiss());
@@ -463,11 +463,15 @@ public final class Dialogs {
         };
         later.setOnClickListener(submit);
         start.setOnClickListener(submit);
-        buttons.addView(cancel);
-        buttons.addView(Ui.gap(act, 8));
-        buttons.addView(later, Ui.weight(1));
-        buttons.addView(Ui.gap(act, 8));
-        buttons.addView(start, Ui.weight(1));
+        // Emulator QA: three weighted pills squeezed "Start download" to
+        // "S...". Primary action full-width, Cancel/Later share the row below.
+        buttons.addView(start, Ui.matchWrap());
+        buttons.addView(Ui.spacer(act, 8));
+        LinearLayout subRow = Ui.row(act);
+        subRow.addView(cancel, Ui.weight(1));
+        subRow.addView(Ui.gap(act, 8));
+        subRow.addView(later, Ui.weight(1));
+        buttons.addView(subRow, Ui.matchWrap());
         LinearLayout outer = Ui.column(act, 0);
         outer.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -598,7 +602,7 @@ public final class Dialogs {
             if (fetchHolder[0] != null) fetchHolder[0].cancel();
         });
 
-        LinearLayout buttons = Ui.row(act);
+        LinearLayout buttons = Ui.column(act, 0);
         buttons.setPadding(Ui.dp(act, 20), Ui.dp(act, 8), Ui.dp(act, 20), Ui.dp(act, 16));
         Button cancel = Ui.ghostButton(act, th, i18n.t("Cancel"), R.drawable.ic_x);
         cancel.setOnClickListener(v -> dialog.dismiss());
@@ -624,11 +628,15 @@ public final class Dialogs {
         };
         later.setOnClickListener(submit);
         start.setOnClickListener(submit);
-        buttons.addView(cancel);
-        buttons.addView(Ui.gap(act, 8));
-        buttons.addView(later, Ui.weight(1));
-        buttons.addView(Ui.gap(act, 8));
-        buttons.addView(start, Ui.weight(1));
+        // Emulator QA: three weighted pills squeezed "Start download" to
+        // "S...". Primary action full-width, Cancel/Later share the row below.
+        buttons.addView(start, Ui.matchWrap());
+        buttons.addView(Ui.spacer(act, 8));
+        LinearLayout subRow = Ui.row(act);
+        subRow.addView(cancel, Ui.weight(1));
+        subRow.addView(Ui.gap(act, 8));
+        subRow.addView(later, Ui.weight(1));
+        buttons.addView(subRow, Ui.matchWrap());
         LinearLayout outer = Ui.column(act, 0);
         outer.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
