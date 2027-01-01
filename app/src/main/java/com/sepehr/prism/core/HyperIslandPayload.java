@@ -126,7 +126,13 @@ public final class HyperIslandPayload {
         paramV2.put("business", "prism_download");
         paramV2.put("protocol", 3);
         paramV2.put("ticker", title);
-        paramV2.put("enableFloat", true);
+        // enableFloat=true means "expand the island on every update"
+        // (Xiaomi focus-notification protocol; default false) — that
+        // was the bug: each 1s progress re-post re-expanded the
+        // island. Updates stay silent; only first appearance floats.
+        // updatable marks same-id posts as in-place updates.
+        paramV2.put("enableFloat", false);
+        paramV2.put("updatable", true);
         paramV2.put("islandFirstFloat", true);
         paramV2.put("baseInfo", baseInfo);
         paramV2.put("progressInfo", progressInfo);

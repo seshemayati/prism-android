@@ -3,15 +3,19 @@ package com.sepehr.prism.core;
 /**
  * Pure notification decisions (unit-tested on JVM): exactly one
  * HyperIsland/Live-Update owner at a time, grouping only when a real
- * summary exists, and a hard 1-update/sec cap per notification with
- * identical-content skip. State transitions post immediately.
+ * summary exists, and progress-only updates at most once per
+ * MIN_INTERVAL_MS with identical-content skip. On HyperOS every
+ * re-post (even same-id, onlyAlertOnce) re-expands the HyperIsland,
+ * so progress posts are rare: callers put only the integer percent
+ * in the content signature — speed/ETA text never forces a post.
+ * State transitions post immediately.
  */
 public final class NotificationPolicy {
     private NotificationPolicy() {}
 
     public enum IslandOwner { NONE, SINGLE, SUMMARY }
 
-    public static final long MIN_INTERVAL_MS = 1000;
+    public static final long MIN_INTERVAL_MS = 5000;
 
     /** Single active download and nothing waiting: that download's
      *  foreground notification carries the island. Any other running

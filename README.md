@@ -2,6 +2,10 @@
 
 نسخه اندرویدی [Prism](https://github.com/FortoGraphy/prism-download-manager) — دانلودمنیجر متن‌باز و جایگزین IDM — برای استفاده شخصی، با همان قابلیت‌ها، تنظیمات و پیش‌فرض‌های نسخه دسکتاپ و رابط «Noir» مشکی/لیمویی (طراحی مجدد نسخه 1.1.0 طبق عکس‌های مرجع سپهر). فقط arm64، اندروید ۱۰ به بالا.
 
+## نسخه 1.3.1 — فقط یک اعلان برای کل برنامه
+- علت «برای یک دانلود ۲۰ اعلان می‌آید» پیدا شد: پارت‌های متوقف‌شده هر کدام اعلان جدا داشتند؛ شروع یک دانلود یعنی خلاصه + خودش + اعلان همه پارت‌های متوقف. حالا دقیقاً **یک** اعلان دانلود برای کل برنامه هست، همیشه با همان شناسه و به‌روزرسانی درجا: یک دانلود اسم خودش را نشان می‌دهد، چند دانلود تعداد/درصد کلی/سرعت کل با دکمه‌های «توقف همه/ادامه همه/لغو همه». دیگر اعلان فرزند و گروه وجود ندارد؛ اعلان پایان/خطا هم تکی و جایگزین‌شونده است تا ۲۳ پارت ۲۳ اعلان نسازند
+- جزیره دیگر با هر به‌روزرسانی بزرگ نمی‌شود: در داده HyperIsland مقدار `enableFloat` اشتباهاً true بود (یعنی «با هر آپدیت بزرگ شو»)؛ حالا false است و `updatable` فعال است، فقط اولین نمایش شناور می‌شود. به‌روزرسانی پیشرفت هم فقط با تغییر درصد صحیح و حداکثر هر ۵ ثانیه پست می‌شود؛ سرعت/زمان باقی‌مانده دیگر اعلان تازه نمی‌سازد. توقف/ادامه/لغو/پایان فوری‌اند
+
 ## نسخه 1.3.0 — یک جزیره، اعلان آرام‌تر + سخت‌سازی گزینشی
 - HyperIsland: دیگر دو جزیره نمی‌آید که یکی باز نشود. دقیقاً یک اعلان داده جزیره دارد: یک دانلود فعال = همان دانلود؛ چند دانلود = فقط خلاصه (با ضربه و دکمه‌های «توقف همه/لغو همه» که کار می‌کنند) و بقیه اعلان ساده‌اند. اعلان‌های متوقف هم دیگر گروه‌بندی نمی‌شوند تا HyperOS خلاصه خودکار نسازد
 - اعلان پشت سر هم نمی‌آید: خلاصه هم مثل بقیه سقف یک به‌روزرسانی در ثانیه دارد (قبلاً از این سقف رد می‌شد)، محتوای یکسان دوباره پست نمی‌شود، و «لغو» اعلان فرزند و خلاصه و سرویس را با هم می‌برد و برنمی‌گردد. در خلاصه دکمه «لغو همه» اضافه شد
@@ -105,7 +109,7 @@
 
 ```bash
 bash tests/run-tests.sh   # تست موتور دانلود
-bash build.sh             # خروجی: build/prism-android-v1.3.0.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
+bash build.sh             # خروجی: build/prism-android-v1.3.1.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
 ```
 
 در گیت‌هاب هم با هر push، ورک‌فلو `.github/workflows/build.yml` تست و بیلد را اجرا و APK را به‌عنوان artifact می‌گذارد؛ با تگ نسخه (`v*`) APK به Release وصل می‌شود.
@@ -124,6 +128,10 @@ bash build.sh             # خروجی: build/prism-android-v1.3.0.apk (yt-dlp/f
 # Prism for Android
 
 Android port of [Prism](https://github.com/FortoGraphy/prism-download-manager), the open-source IDM alternative — personal use, same features, settings and defaults as upstream, with a black/lime "Noir" interface (v1.1.0 redesign per Sepehr's reference photos). arm64 only, Android 10+.
+
+## v1.3.1 — Exactly one notification for the whole app
+- Root cause of "one download spawns 20 notifications": every paused part file had its own notification, so starting one download posted summary + itself + one per paused part. Now there is exactly **one** download notification, always the same id, updated in place: a single download shows its name; several show aggregate count/overall percent/total speed with Pause all / Resume all / Cancel all. No child notifications, no group; completion/error are single in-place one-offs so 23 parts cannot stack 23 alerts
+- The island no longer expands on every update: the HyperIsland payload wrongly set `enableFloat: true` ("expand on update"); it is now false with `updatable: true`, floating only on first appearance. Progress posts only on integer-percent change, at most every 5s; speed/ETA never force a post. Pause/resume/cancel/complete stay immediate
 
 ## v1.3.0 — One island, calmer notifications + selective hardening
 - HyperIsland: no more two islands with one unopenable. Exactly one notification carries the focus payload: a single active download carries it itself; with several, only the summary does (working tap + Pause all/Cancel all) and children stay plain. Paused-only notifications are no longer grouped, so HyperOS cannot synthesize an auto-summary
@@ -217,7 +225,7 @@ Needs JDK 17 and the Android SDK (build-tools 34, platform android-34). No Gradl
 
 ```bash
 bash tests/run-tests.sh
-bash build.sh   # -> build/prism-android-v1.3.0.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
+bash build.sh   # -> build/prism-android-v1.3.1.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) runs tests + build on every push, uploads the APK as an artifact, and attaches it to a Release on version tags (`v*`).

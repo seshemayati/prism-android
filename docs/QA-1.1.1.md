@@ -337,3 +337,55 @@ auto-summary synthesis, island tap), Live Updates capsule, and the
 cherry-picked hardening paths that need real servers/peers (FTP,
 torrent metadata, HLS/DASH range, LocalSend fingerprint against a
 second device).
+
+
+## v1.3.1 follow-up — exactly one notification, island does not re-expand
+
+Sepehr's on-device reports (Redmi Note 14, v1.3.0): every second a
+notification post and HyperIsland expanded each time; then, for ONE
+download, ~20 notifications arrived. Root causes found in code:
+(1) the island payload set `enableFloat: true` — per Xiaomi's
+focus-notification protocol that means "expand the island on every
+update" (default false); (2) per-download child notifications: with
+23 paused part files in the list, starting one download posted
+summary + itself + one notification per paused part. Same-id reuse,
+onlyAlertOnce and the silent channel were already correct; there was
+no id/tag churn in the single-download path itself.
+
+Fix: exactly one ongoing download notification for the whole app
+(fixed id 1001, updated in place, no group/children; single download
+shows its name, several show aggregate count/percent/speed with
+Pause all / Resume all / Cancel all; paused-only keeps the same
+single plain notification). Completion/error are single in-place
+one-offs. Payload: `enableFloat: false`, `updatable: true`,
+`islandFirstFloat: true` (floats only on first appearance).
+Progress posts only on integer-percent change, at most every 5s;
+speed/ETA never force a post; state changes immediate.
+
+Tests actually run here:
+- JVM: full `tests/run-tests.sh` PASS (NotificationTest 21 incl.
+  enableFloat/updatable checks; V130Test 47 incl. 5s/percent-only
+  throttle checks).
+- Robolectric: `qa.NotificationTest` + `qa.PauseCancelNotificationTest`
+  OK (8 tests), incl. new 20 paused + 1 active = exactly 1
+  notification, aggregate progress/actions, paused-only single
+  Resume-all, cancel-all removes it, no resurrection. Two real bugs
+  found and fixed by these tests: paused-only notification was
+  cancelled by the FGS-contract path, and cancel-all left the
+  notification behind.
+- Emulator (30.5.3, API 29 x86_64, -no-accel, PRISM_TEST_X86=1):
+  single 64MB download sampled every ~5s for ~40s — exactly 1 Prism
+  notification, id 1001, at every sample; shade screenshot shows one
+  entry (test.bin, Pause/Cancel). Pause from shade -> same single
+  notification, Paused + Resume/Cancel; Resume from shade works;
+  Cancel from shade -> ongoing notification gone, still gone after
+  waiting, no FATAL EXCEPTION. A mistyped second URL produced the
+  single error one-off (id 200000) beside the ongoing one. Post
+  stats over the session: 66 enqueued / 61 updates for ~8 minutes of
+  downloading (percent-driven), not 1/sec. Screenshots/dumpsys in
+  `qa-1.3.1-emu/` outside the repo. Multi-download aggregate was
+  verified in Robolectric, not driven in the emulator.
+
+Still unverified on a real device: actual HyperIsland expansion
+behaviour with enableFloat=false on HyperOS, and the single
+notification with his 23 paused parts on the Redmi Note 14.

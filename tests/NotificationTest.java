@@ -27,6 +27,12 @@ public class NotificationTest {
         check("param_v2 present", v2 != null);
         check("protocol 3", ((Number) v2.get("protocol")).intValue() == 3);
         check("business set", "prism_download".equals(v2.get("business")));
+        check("enableFloat false (updates do not expand island)",
+                Boolean.FALSE.equals(v2.get("enableFloat")));
+        check("updatable true (in-place update)",
+                Boolean.TRUE.equals(v2.get("updatable")));
+        check("islandFirstFloat true (first appearance only)",
+                Boolean.TRUE.equals(v2.get("islandFirstFloat")));
         Map<String, Object> base = (Map<String, Object>) v2.get("baseInfo");
         check("baseInfo title", String.valueOf(base.get("title")).contains("part01"));
         check("baseInfo picFunction is miui.focus.pic_*",

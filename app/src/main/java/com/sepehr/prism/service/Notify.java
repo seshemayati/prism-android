@@ -40,12 +40,11 @@ public final class Notify {
     public static int idFor(long downloadId) {
         return 20000 + (int) Math.floorMod(downloadId, 70000);
     }
-    public static int completedIdFor(long downloadId) {
-        return 100000 + (int) Math.floorMod(downloadId, 70000);
-    }
-    public static int errorIdFor(long downloadId) {
-        return 200000 + (int) Math.floorMod(downloadId, 70000);
-    }
+    // Single in-place ids: 23 part files finishing must not stack
+    // 23 completion (or error) notifications; each new one replaces
+    // the previous.
+    public static int completedIdFor(long downloadId) { return 100000; }
+    public static int errorIdFor(long downloadId) { return 200000; }
     public static int checksumIdFor(long downloadId) {
         return 300000 + (int) Math.floorMod(downloadId, 70000);
     }

@@ -332,14 +332,18 @@ public class V130Test {
         check("group only with summary", NotificationPolicy.useGroup(2,0));
         check("identical content skipped",
             !NotificationPolicy.shouldPost("s#1","s",1000,"s#1","s",5000));
-        check("progress within 1s skipped",
-            !NotificationPolicy.shouldPost("s#1","s",1000,"s#2","s",1500));
-        check("progress after 1s posts",
-            NotificationPolicy.shouldPost("s#1","s",1000,"s#2","s",2001));
+        check("percent change within 5s skipped",
+            !NotificationPolicy.shouldPost("s#30","s",1000,"s#31","s",3000));
+        check("percent unchanged never posts (speed-only change)",
+            !NotificationPolicy.shouldPost("s#30","s",1000,"s#30","s",60000));
+        check("percent change after 5s posts",
+            NotificationPolicy.shouldPost("s#30","s",1000,"s#31","s",6001));
         check("state change posts immediately",
             NotificationPolicy.shouldPost("s#1","s",1000,"t#1","t",1100));
         check("summary progress capped like children",
-            !NotificationPolicy.shouldPost("sum|1#10:5","sum|1",1000,"sum|1#11:9","sum|1",1200));
+            !NotificationPolicy.shouldPost("sum|1#10","sum|1",1000,"sum|1#11","sum|1",3000));
+        check("summary percent after 5s posts",
+            NotificationPolicy.shouldPost("sum|1#10","sum|1",1000,"sum|1#11","sum|1",6001));
     }
     static void testGrabberCredentials() {
         check("grabber creds same domain",
