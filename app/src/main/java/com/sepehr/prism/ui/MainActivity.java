@@ -54,6 +54,12 @@ public final class MainActivity extends Activity implements Manager.Observer {
     private final Handler refreshHandler = new Handler(Looper.getMainLooper());
     private boolean refreshPending;
     private String lastListSignature = "";
+    private static final int[] CHIP_ICONS = {
+            R.drawable.ic_layout_grid, R.drawable.ic_hourglass,
+            R.drawable.ic_circle_check, R.drawable.ic_trash_2};
+    private static final String[] CHIP_LABELS = {
+            "All downloads", "Unfinished", "Finished", "Trash"};
+    private String lastFilterRendered;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -82,6 +88,8 @@ public final class MainActivity extends Activity implements Manager.Observer {
     }
 
     @Override protected void onDestroy() {
+        refreshHandler.removeCallbacksAndMessages(null);
+        refreshPending = false;
         manager.removeObserver(this);
         super.onDestroy();
     }
@@ -783,18 +791,22 @@ public final class MainActivity extends Activity implements Manager.Observer {
         if (now - lastSparkPush >= 1000) { lastSparkPush = now; spark.push(speed); }
         int[] chipCounts = {unfinishedCount + finishedCount, unfinishedCount,
                 finishedCount, trashCount};
-        String[] chipLabels = {"All downloads", "Unfinished", "Finished", "Trash"};
+        // Chip colours/icons/background only depend on the selected
+        // filter; re-applying them on every progress tick is wasted work
+        // (and resets the leading drawable). Counts still update always.
+        boolean filterChanged = !filter.equals(lastFilterRendered);
+        lastFilterRendered = filter;
         for (int i = 0; i < chipViews.size(); i++) {
             boolean selected = chipKeys.get(i).equals(filter);
             TextView chip = chipViews.get(i);
-            chip.setText(i18n.t(chipLabels[i]) + "  " + chipCounts[i]);
-            chip.setTextColor(selected ? th.chipSelectedText : th.textPrimary);
-            int[] chipIcons = {R.drawable.ic_layout_grid, R.drawable.ic_hourglass,
-                    R.drawable.ic_circle_check, R.drawable.ic_trash_2};
-            Ui.setLeadingIcon(chip, chipIcons[i],
-                    selected ? th.chipSelectedText : th.textPrimary, 18);
-            chip.setBackground(th.pill(selected ? th.chipSelectedBg : th.controlBg,
-                    Ui.density(this)));
+            chip.setText(i18n.t(CHIP_LABELS[i]) + "  " + chipCounts[i]);
+            if (filterChanged) {
+                chip.setTextColor(selected ? th.chipSelectedText : th.textPrimary);
+                Ui.setLeadingIcon(chip, CHIP_ICONS[i],
+                        selected ? th.chipSelectedText : th.textPrimary, 18);
+                chip.setBackground(th.pill(selected ? th.chipSelectedBg : th.controlBg,
+                        Ui.density(this)));
+            }
         }
     }
 
@@ -1008,10 +1020,12 @@ public final class MainActivity extends Activity implements Manager.Observer {
             else if (t.equals(i18n.t("Refresh download address")))
                 Dialogs.changeUrl(this, th, d, this::refresh);
             else if (t.equals(i18n.t("Verify checksum")))
-                manager.verifyChecksum(d.id, (ok, detail) -> runOnUiThread(() ->
-                        Toast.makeText(this, i18n.t(ok
-                                ? "Checksum verified" : "Checksum mismatch")
-                                + " · " + detail, Toast.LENGTH_LONG).show()));
+                manager.verifyChecksum(d.id, (ok, detail) -> runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, i18n.t(ok
+                            ? "Checksum verified" : "Checksum mismatch")
+                            + " · " + detail, Toast.LENGTH_LONG).show();
+                }));
             else if (t.equals(i18n.t("Share"))) shareFile(d);
             else if (t.equals(i18n.t("Extract here"))) extractItem(d);
             else if (t.equals(i18n.t("Convert")))
@@ -1122,13 +1136,32 @@ public final class MainActivity extends Activity implements Manager.Observer {
     private void openTorrentUri(Uri uri) {
         new Thread(() -> {
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
-                byte[] bytes = com.sepehr.prism.proto.Proto.readFully(in);
-                runOnUiThread(() -> Dialogs.addTorrent(this, th, null, bytes,
-                        this::pickFolder));
+                if (in == null)
+                    throw new java.io.IOException("Cannot open input stream");
+                // Cap the read: a .torrent is metadata (engine cap is
+                // 16 MiB); never load an unbounded file into memory.
+                java.io.ByteArrayOutputStream out =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n, total = 0;
+                while ((n = in.read(buf)) >= 0) {
+                    if (n == 0) continue;
+                    total += n;
+                    if (total > 16 * 1024 * 1024)
+                        throw new java.io.IOException("File too large");
+                    out.write(buf, 0, n);
+                }
+                byte[] bytes = out.toByteArray();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Dialogs.addTorrent(this, th, null, bytes, this::pickFolder);
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this,
-                        i18n.t("Could not open the torrent") + ": "
-                                + e.getMessage(), Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, i18n.t("Could not open the torrent")
+                            + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }
@@ -1313,9 +1346,11 @@ public final class MainActivity extends Activity implements Manager.Observer {
         // Progress ticks arrive often; coalesce to ~3 refreshes/second
         // with a trailing update so the list never lags behind.
         runOnUiThread(() -> {
-            if (refreshPending) return;
+            if (isFinishing() || isDestroyed() || refreshPending) return;
             refreshPending = true;
-            refreshHandler.postDelayed(this::refresh, 500);
+            refreshHandler.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) refresh();
+            }, 300);
         });
     }
     @Override public void onCompleted(DownloadItem item) {
@@ -1328,7 +1363,9 @@ public final class MainActivity extends Activity implements Manager.Observer {
         });
     }
     @Override public void onFailed(DownloadItem item) {
-        runOnUiThread(this::refresh);
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) refresh();
+        });
     }
 
     @Override public void onBackPressed() {

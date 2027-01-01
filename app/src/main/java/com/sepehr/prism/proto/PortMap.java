@@ -197,26 +197,32 @@ public final class PortMap {
             String soap = addPortMappingSoap(port, internalIp, port, "Prism");
             HttpURLConnection connection =
                     (HttpURLConnection) new URL(controlUrl).openConnection();
-            connection.setRequestMethod("POST");
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(5000);
-            connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "text/xml; charset=utf-8");
-            connection.setRequestProperty("SOAPAction",
-                    "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(soap.getBytes(StandardCharsets.UTF_8));
+            try {
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(5000);
+                connection.setReadTimeout(5000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "text/xml; charset=utf-8");
+                connection.setRequestProperty("SOAPAction",
+                        "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write(soap.getBytes(StandardCharsets.UTF_8));
+                }
+                if (connection.getResponseCode() != 200) return null;
+                Mapping mapping = new Mapping();
+                mapping.externalPort = port;
+                mapping.method = "upnp";
+                mapping.gateway = new URL(location).getHost();
+                return mapping;
+            } finally {
+                connection.disconnect();
             }
-            if (connection.getResponseCode() != 200) return null;
-            Mapping mapping = new Mapping();
-            mapping.externalPort = port;
-            mapping.method = "upnp";
-            mapping.gateway = new URL(location).getHost();
-            return mapping;
         } catch (Exception e) {
             return null;
         }
     }
+
+    private static final int MAX_UPNP_BYTES = 256 * 1024;
 
     private static String httpGet(String url) throws IOException {
         HttpURLConnection connection =
@@ -224,7 +230,18 @@ public final class PortMap {
         connection.setConnectTimeout(5000);
         connection.setReadTimeout(5000);
         try (InputStream in = connection.getInputStream()) {
-            return new String(Proto.readFully(in), StandardCharsets.UTF_8);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) >= 0) {
+                if (n == 0) continue;
+                total += n;
+                if (total > MAX_UPNP_BYTES) throw new IOException("UPnP response too large");
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            connection.disconnect();
         }
     }
 }

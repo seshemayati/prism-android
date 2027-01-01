@@ -72,11 +72,14 @@ public final class Torrent {
             for (Object tierObj : tiers) {
                 List<Object> tier = Bencode.list(tierObj);
                 List<String> urls = new ArrayList<>();
-                if (tier != null) for (Object u : tier)
-                    if (u instanceof byte[])
-                        urls.add(new String((byte[]) u, StandardCharsets.UTF_8));
-                else if (tierObj instanceof byte[])
+                if (tier != null) {
+                    for (Object u : tier) {
+                        if (u instanceof byte[])
+                            urls.add(new String((byte[]) u, StandardCharsets.UTF_8));
+                    }
+                } else if (tierObj instanceof byte[]) {
                     urls.add(new String((byte[]) tierObj, StandardCharsets.UTF_8));
+                }
                 if (!urls.isEmpty()) m.trackerTiers.add(urls);
             }
         }
@@ -143,10 +146,12 @@ public final class Torrent {
                 if (f == null) continue;
                 FileEntry e = new FileEntry();
                 e.length = Bencode.num(f, "length", 0);
+                if (e.length < 0) throw new IOException("negative file length in torrent");
                 List<Object> pathParts = Bencode.list(f.get("path.utf-8"));
                 if (pathParts == null) pathParts = Bencode.list(f.get("path"));
                 StringBuilder p = new StringBuilder();
                 if (pathParts != null) for (Object part : pathParts) {
+                    if (!(part instanceof byte[])) continue;
                     if (p.length() > 0) p.append('/');
                     p.append(new String((byte[]) part, StandardCharsets.UTF_8));
                 }
@@ -158,11 +163,16 @@ public final class Torrent {
             }
         } else if (fileTree != null) {
             collectFileTree(fileTree, "", m);
-            for (FileEntry e : m.files) { e.offset = offset; offset += e.length; }
+            for (FileEntry e : m.files) {
+                if (e.length < 0) throw new IOException("negative file length in torrent");
+                e.offset = offset;
+                offset += e.length;
+            }
         } else {
             FileEntry e = new FileEntry();
             e.path = m.name;
             e.length = Bencode.num(info, "length", 0);
+            if (e.length < 0) throw new IOException("negative file length in torrent");
             e.offset = 0;
             e.index = 0;
             m.files.add(e);
@@ -170,8 +180,8 @@ public final class Torrent {
         }
         m.totalSize = offset;
         if (!m.v2Only) {
-            int expected = m.pieceLength > 0
-                    ? (int) ((m.totalSize + m.pieceLength - 1) / m.pieceLength) : 0;
+            long expected = m.pieceLength > 0
+                    ? (m.totalSize + m.pieceLength - 1) / m.pieceLength : 0;
             if (expected != m.pieceHashes.size())
                 throw new IOException("piece count mismatch: " + m.pieceHashes.size()
                         + " hashes for " + expected + " pieces");
@@ -238,21 +248,34 @@ public final class Torrent {
             int eq = pair.indexOf('=');
             if (eq <= 0) continue;
             String key = pair.substring(0, eq).toLowerCase(Locale.ROOT);
-            String value = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+            String value;
+            try {
+                value = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+            } catch (IllegalArgumentException e) {
+                throw new IOException("bad percent-encoding in magnet link", e);
+            }
             switch (key) {
                 case "xt":
                     String v = value.toLowerCase(Locale.ROOT);
                     if (v.startsWith("urn:btih:")) {
                         String hash = value.substring("urn:btih:".length()).trim();
-                        m.infoHash = hash.length() == 40 ? Proto.unhex(hash)
-                                : base32Decode(hash);
+                        try {
+                            m.infoHash = hash.length() == 40 ? Proto.unhex(hash)
+                                    : base32Decode(hash);
+                        } catch (IllegalArgumentException e) {
+                            throw new IOException("bad info-hash in magnet link", e);
+                        }
                         if (m.infoHash.length != 20)
                             throw new IOException("bad info-hash in magnet link");
                     } else if (v.startsWith("urn:btmh:")) {
                         // multihash: 0x12 0x20 + SHA-256 (hex)
-                        byte[] mh = Proto.unhex(value.substring("urn:btmh:".length()).trim());
-                        if (mh.length >= 22)
-                            m.infoHashV2 = Arrays.copyOfRange(mh, 2, 22);
+                        try {
+                            byte[] mh = Proto.unhex(value.substring("urn:btmh:".length()).trim());
+                            if (mh.length >= 22)
+                                m.infoHashV2 = Arrays.copyOfRange(mh, 2, 22);
+                        } catch (IllegalArgumentException e) {
+                            throw new IOException("bad v2 info-hash in magnet link", e);
+                        }
                     }
                     break;
                 case "dn": m.name = value; break;
@@ -298,15 +321,20 @@ public final class Torrent {
         return new byte[(pieces + 7) / 8];
     }
     public static boolean hasPiece(byte[] bitfield, int piece) {
+        if (piece < 0) return false;
         int i = piece / 8;
         return i < bitfield.length
                 && (bitfield[i] & (0x80 >> (piece % 8))) != 0;
     }
     public static void setPiece(byte[] bitfield, int piece) {
-        bitfield[piece / 8] |= (byte) (0x80 >> (piece % 8));
+        if (piece < 0) return;
+        int i = piece / 8;
+        if (i < bitfield.length) bitfield[i] |= (byte) (0x80 >> (piece % 8));
     }
     public static void clearPiece(byte[] bitfield, int piece) {
-        bitfield[piece / 8] &= (byte) ~(0x80 >> (piece % 8));
+        if (piece < 0) return;
+        int i = piece / 8;
+        if (i < bitfield.length) bitfield[i] &= (byte) ~(0x80 >> (piece % 8));
     }
     public static int countPieces(byte[] bitfield, int pieces) {
         int n = 0;

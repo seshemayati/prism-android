@@ -38,8 +38,14 @@ public final class Json {
         if (v instanceof String) { writeString(b, (String) v); return; }
         if (v instanceof Boolean) { b.append(v); return; }
         if (v instanceof Number) {
+            if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte) {
+                b.append(v);
+                return;
+            }
             double d = ((Number) v).doubleValue();
-            if (d == Math.floor(d) && !Double.isInfinite(d)) b.append(String.valueOf((long) d));
+            if (Double.isNaN(d) || Double.isInfinite(d)) { b.append("null"); return; }
+            if (d == Math.floor(d) && d >= Long.MIN_VALUE && d <= Long.MAX_VALUE)
+                b.append(String.valueOf((long) d));
             else b.append(String.valueOf(d));
             return;
         }
@@ -213,9 +219,19 @@ public final class Json {
         }
         Number number() {
             int start = pos;
-            while (!end() && "-+0123456789.eE".indexOf(s.charAt(pos)) >= 0) pos++;
+            boolean isFloat = false;
+            while (!end()) {
+                char ch = s.charAt(pos);
+                if ("-+0123456789.eE".indexOf(ch) < 0) break;
+                if (ch == '.' || ch == 'e' || ch == 'E') isFloat = true;
+                pos++;
+            }
             if (start == pos) throw new IllegalArgumentException("bad value at " + pos);
-            try { return Double.parseDouble(s.substring(start, pos)); }
+            String tok = s.substring(start, pos);
+            if (!isFloat) {
+                try { return Long.parseLong(tok); } catch (NumberFormatException ignored) {}
+            }
+            try { return Double.parseDouble(tok); }
             catch (NumberFormatException e) { throw new IllegalArgumentException("bad number at " + start); }
         }
     }

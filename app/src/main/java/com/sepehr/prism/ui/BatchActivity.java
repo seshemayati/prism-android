@@ -203,7 +203,11 @@ public final class BatchActivity extends Activity {
             listBox.addView(Ui.text(this, th,
                     i18n.t("No addresses yet. Paste links or build a pattern above."),
                     Theme.TEXT_SM, th.textTertiary, false), Ui.matchWrap());
-        for (String url : urls) {
+        List<AllLinks.Entry> analyzed = urls.isEmpty()
+                ? Collections.emptyList() : AllLinks.analyzeUrls(urls).entries;
+        for (int i = 0; i < urls.size(); i++) {
+            String url = urls.get(i);
+            AllLinks.Entry described = i < analyzed.size() ? analyzed.get(i) : null;
             LinearLayout row = Ui.row(this);
             CheckBox cb = Ui.checkBox(this);
             cb.setChecked(true);
@@ -220,9 +224,7 @@ public final class BatchActivity extends Activity {
                     th.accent, 18);
             LinearLayout nameRow = Ui.row(this);
             nameRow.addView(name, Ui.weight(1));
-            AllLinks.Entry described = AllLinks.analyzeUrls(
-                    Collections.singletonList(url)).entries.get(0);
-            if (described.isPart())
+            if (described != null && described.isPart())
                 nameRow.addView(Ui.badge(this,
                         i18n.t("Part {n}", "n", described.part), th.accent,
                         R.drawable.ic_layers));
@@ -258,10 +260,12 @@ public final class BatchActivity extends Activity {
     private void enqueue(boolean startNow) {
         List<String> sel = selected();
         if (sel.isEmpty()) return;
-        String catKey = catSp.getSelectedItemPosition() == 0 ? "auto"
-                : cats.get(catSp.getSelectedItemPosition() - 1).key;
-        long queueId = queues.isEmpty() ? 0
-                : queues.get(queueSp.getSelectedItemPosition()).id;
+        int catPos = catSp.getSelectedItemPosition();
+        String catKey = catPos <= 0 || catPos - 1 >= cats.size() ? "auto"
+                : cats.get(catPos - 1).key;
+        int qPos = queueSp.getSelectedItemPosition();
+        long queueId = queues.isEmpty() || qPos < 0 ? 0
+                : queues.get(Math.min(qPos, queues.size() - 1)).id;
         int conns = Math.max(1, Dialogs.parseInt(connIn.getText().toString()));
         int n = manager.addBatch(sel, catKey, queueId, conns, startNow, "", 0);
         Toast.makeText(this, i18n.plural("{count} downloads added", n),
@@ -278,17 +282,24 @@ public final class BatchActivity extends Activity {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buf = new byte[16384];
                     int n;
-                    while (in != null && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    while (in != null && (n = in.read(buf)) >= 0) {
+                        if (n > 0) out.write(buf, 0, n);
+                        if (out.size() > 1024 * 1024) break;
+                    }
                     String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
                     List<String> found = urlsOf(AllLinks.analyze(text));
                     runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
                         textIn.setText(text.length() > 4000
                                 ? text.substring(0, 4000) : text);
                         setUrls(found);
                     });
                 } catch (Exception e) {
-                    runOnUiThread(() -> Toast.makeText(this,
-                            String.valueOf(e.getMessage()), Toast.LENGTH_LONG).show());
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        Toast.makeText(this, String.valueOf(e.getMessage()),
+                                Toast.LENGTH_LONG).show();
+                    });
                 }
             }).start();
         }

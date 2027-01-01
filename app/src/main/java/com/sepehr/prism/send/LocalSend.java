@@ -110,8 +110,7 @@ public final class LocalSend {
         d.version = Json.str(m, "version", "1.0");
         d.deviceModel = Json.str(m, "deviceModel", null);
         String type = Json.str(m, "deviceType", null);
-        if (type != null && !Arrays.asList("mobile", "desktop", "web",
-                "headless", "server").contains(type)) type = "other";
+        if (type != null && !DEVICE_TYPES.contains(type)) type = "other";
         d.deviceType = type;
         d.fingerprint = Json.str(m, "fingerprint", "");
         Object port = m.get("port");
@@ -285,6 +284,9 @@ public final class LocalSend {
         public synchronized Result check(String configuredPin, String given,
                                          String ip, long nowMs) {
             if (configuredPin == null || configuredPin.isEmpty()) return Result.OK;
+            if (failures.size() > 64) {
+                failures.values().removeIf(v -> nowMs - v[1] > 60_000);
+            }
             long[] entry = failures.get(ip);
             if (entry == null || nowMs - entry[1] > 60_000) {
                 entry = new long[]{0, nowMs};
@@ -630,13 +632,19 @@ public final class LocalSend {
         return false;
     }
 
+    private static final Set<String> DEVICE_TYPES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList("mobile", "desktop", "web", "headless", "server")));
+    private static final java.util.regex.Pattern URL_PATTERN =
+            java.util.regex.Pattern.compile("https?://[^\\s<>\"']+",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern TRAILING_PUNCT =
+            java.util.regex.Pattern.compile("[),.;:!?]+$");
+
     /** First link in a received text (upstream firstUrl). */
     public static String firstUrl(String text) {
         if (text == null) return null;
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("https?://[^\\s<>\"']+", java.util.regex.Pattern.CASE_INSENSITIVE)
-                .matcher(text);
+        java.util.regex.Matcher m = URL_PATTERN.matcher(text);
         if (!m.find()) return null;
-        return m.group().replaceAll("[),.;:!?]+$", "");
+        return TRAILING_PUNCT.matcher(m.group()).replaceAll("");
     }
 }

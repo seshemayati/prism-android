@@ -18,6 +18,8 @@ public final class Archive {
     public static final long MAX_ENTRIES = 1_000_000;
     public static final long MAX_RATIO = 1000;
     public static final long MIN_BUDGET = 1L << 30;
+    private static final long MAX_TAR_META_BYTES = 1024L * 1024L;
+    private static final long PROGRESS_INTERVAL_MS = 100L;
 
     public enum Format { ZIP, TAR, TAR_GZ, SEVEN_Z, RAR, TAR_XZ, TAR_BZ2, TAR_ZST }
 
@@ -90,7 +92,7 @@ public final class Archive {
 
     /** Sanitize an entry path; null = skip (escapes the folder / link). */
     public static String safeEntryPath(String entry) {
-        if (entry == null) return null;
+        if (entry == null || entry.indexOf('\0') >= 0) return null;
         String p = entry.replace('\\', '/');
         // drop drive / root prefix like 7-Zip
         if (p.length() >= 2 && p.charAt(1) == ':') p = p.substring(2);
@@ -121,6 +123,8 @@ public final class Archive {
     }
 
     private static long budget(long archiveBytes) {
+        if (archiveBytes <= 0) return MIN_BUDGET;
+        if (archiveBytes > Long.MAX_VALUE / MAX_RATIO) return Long.MAX_VALUE;
         return Math.max(MIN_BUDGET, archiveBytes * MAX_RATIO);
     }
 
@@ -145,17 +149,25 @@ public final class Archive {
                 }
                 File out = uniqueFile(destDir, rel);
                 if (out.getParentFile() != null) out.getParentFile().mkdirs();
+                long lastProg = 0;
                 try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
                     int n;
-                    while ((n = zip.read(buf)) > 0) {
+                    while ((n = zip.read(buf)) >= 0) {
+                        if (n == 0) continue;
                         os.write(buf, 0, n);
                         r.bytes += n;
                         if (r.bytes > limit)
                             throw new IOException("archive unpacks to too much");
-                        if (progress != null)
-                            progress.onProgress(r.bytes, -1, rel);
+                        if (progress != null) {
+                            long now = System.currentTimeMillis();
+                            if (now - lastProg >= PROGRESS_INTERVAL_MS) {
+                                lastProg = now;
+                                progress.onProgress(r.bytes, -1, rel);
+                            }
+                        }
                     }
                 }
+                if (progress != null) progress.onProgress(r.bytes, -1, rel);
                 r.files++;
             }
         }
@@ -170,8 +182,10 @@ public final class Archive {
         InputStream raw = new BufferedInputStream(in);
         if (gzip) raw = new GZIPInputStream(raw);
         byte[] header = new byte[512];
+        byte[] buf = new byte[64 * 1024];
         String longName = null;
         long count = 0;
+        long lastProg = 0;
         while (true) {
             int read = readFully(raw, header);
             if (read < 512) break;
@@ -180,14 +194,15 @@ public final class Archive {
             String prefix = tarString(header, 345, 155);
             if (!prefix.isEmpty()) name = prefix + "/" + name;
             long size = tarOctal(header, 124, 12);
+            if (size < 0) throw new IOException("invalid negative tar entry size");
             char type = (char) header[156];
             if (type == 'L') { // GNU long name
-                longName = new String(readTarData(raw, size), StandardCharsets.UTF_8)
+                longName = new String(readTarData(raw, size, MAX_TAR_META_BYTES), StandardCharsets.UTF_8)
                         .replace("\0", "");
                 continue;
             }
             if (type == 'x' || type == 'g') { // pax headers: skip, honour path=
-                String pax = new String(readTarData(raw, size), StandardCharsets.UTF_8);
+                String pax = new String(readTarData(raw, size, MAX_TAR_META_BYTES), StandardCharsets.UTF_8);
                 String path = paxPath(pax);
                 if (path != null) longName = path;
                 continue;
@@ -211,19 +226,26 @@ public final class Archive {
             File out = uniqueFile(destDir, rel);
             if (out.getParentFile() != null) out.getParentFile().mkdirs();
             long remaining = size;
-            byte[] buf = new byte[64 * 1024];
             try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
                 while (remaining > 0) {
                     int n = raw.read(buf, 0, (int) Math.min(buf.length, remaining));
                     if (n < 0) throw new EOFException("truncated tar");
+                    if (n == 0) continue;
                     os.write(buf, 0, n);
                     remaining -= n;
                     r.bytes += n;
                     if (r.bytes > limit)
                         throw new IOException("archive unpacks to too much");
-                    if (progress != null) progress.onProgress(r.bytes, -1, rel);
+                    if (progress != null) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastProg >= PROGRESS_INTERVAL_MS) {
+                            lastProg = now;
+                            progress.onProgress(r.bytes, -1, rel);
+                        }
+                    }
                 }
             }
+            if (progress != null) progress.onProgress(r.bytes, -1, rel);
             skipPadding(raw, size);
             r.files++;
         }
@@ -256,16 +278,24 @@ public final class Archive {
         while (end < off + len && h[end] != 0) end++;
         return new String(h, off, end - off, StandardCharsets.UTF_8).trim();
     }
-    private static long tarOctal(byte[] h, int off, int len) {
-        // base-256 encoding for large sizes
+    private static long tarOctal(byte[] h, int off, int len) throws IOException {
+        // base-256 encoding for large sizes (negative values rejected)
         if ((h[off] & 0x80) != 0) {
+            if ((h[off] & 0x40) != 0) throw new IOException("negative tar base-256 size");
             long v = h[off] & 0x7f;
-            for (int i = off + 1; i < off + len; i++) v = (v << 8) | (h[i] & 0xff);
+            for (int i = off + 1; i < off + len; i++) {
+                if (v > (Long.MAX_VALUE >>> 8)) throw new IOException("tar size overflow");
+                v = (v << 8) | (h[i] & 0xff);
+            }
             return v;
         }
         String s = tarString(h, off, len);
         if (s.isEmpty()) return 0;
-        try { return Long.parseLong(s, 8); } catch (Exception e) { return 0; }
+        try {
+            long v = Long.parseLong(s, 8);
+            if (v < 0) throw new IOException("negative tar octal size");
+            return v;
+        } catch (NumberFormatException e) { return 0; }
     }
     private static int readFully(InputStream in, byte[] buf) throws IOException {
         int total = 0;
@@ -276,13 +306,16 @@ public final class Archive {
         }
         return total;
     }
-    private static byte[] readTarData(InputStream in, long size) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private static byte[] readTarData(InputStream in, long size, long maxBytes) throws IOException {
+        if (size < 0 || size > maxBytes)
+            throw new IOException("tar metadata entry too large: " + size);
+        ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.min(size, 65536));
         long remaining = size;
         byte[] buf = new byte[8192];
         while (remaining > 0) {
             int n = in.read(buf, 0, (int) Math.min(buf.length, remaining));
             if (n < 0) break;
+            if (n == 0) continue;
             out.write(buf, 0, n);
             remaining -= n;
         }
@@ -371,17 +404,25 @@ public final class Archive {
                     entry.setMethod(ZipEntry.DEFLATED);
                 }
                 zip.putNextEntry(entry);
+                long lastProg = 0;
                 if (e.file.isFile()) {
                     try (InputStream in = new BufferedInputStream(
                             new FileInputStream(e.file))) {
                         int n;
-                        while ((n = in.read(buf)) > 0) {
+                        while ((n = in.read(buf)) >= 0) {
+                            if (n == 0) continue;
                             zip.write(buf, 0, n);
                             r.bytes += n;
-                            if (progress != null)
-                                progress.onProgress(r.bytes, total, e.entryName);
+                            if (progress != null) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastProg >= PROGRESS_INTERVAL_MS) {
+                                    lastProg = now;
+                                    progress.onProgress(r.bytes, total, e.entryName);
+                                }
+                            }
                         }
                     }
+                    if (progress != null) progress.onProgress(r.bytes, total, e.entryName);
                     r.files++;
                 }
                 zip.closeEntry();
@@ -395,7 +436,9 @@ public final class Archive {
         try (InputStream in = new BufferedInputStream(new FileInputStream(f))) {
             byte[] buf = new byte[64 * 1024];
             int n;
-            while ((n = in.read(buf)) > 0) crc.update(buf, 0, n);
+            while ((n = in.read(buf)) >= 0) {
+                if (n > 0) crc.update(buf, 0, n);
+            }
         }
         return crc.getValue();
     }

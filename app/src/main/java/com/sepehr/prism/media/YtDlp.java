@@ -181,7 +181,7 @@ public final class YtDlp {
         String host = hostOf(pageUrl);
         if (host.startsWith("www.")) host = host.substring(4);
         StringBuilder b = new StringBuilder("# Netscape HTTP Cookie File\n");
-        if (cookieHeader == null) return b.toString();
+        if (cookieHeader == null || host.isEmpty()) return b.toString();
         for (String pair : cookieHeader.split(";")) {
             int eq = pair.indexOf('=');
             if (eq <= 0) continue;

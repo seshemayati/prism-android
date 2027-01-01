@@ -164,8 +164,12 @@ public final class Dht {
     private volatile boolean running;
     private Thread receiver;
     private int txCounter;
+    private static final java.security.SecureRandom RNG = new java.security.SecureRandom();
+    private static final long PEER_TTL_MS = 30L * 60L * 1000L;
     private byte[] tokenSecret = randomBytes(8);
+    private byte[] prevTokenSecret;
     private long tokenSecretAt = System.currentTimeMillis();
+    private long lastPruneAt = System.currentTimeMillis();
 
     public Dht(Transport transport) {
         this.transport = transport;
@@ -175,7 +179,7 @@ public final class Dht {
 
     static byte[] randomBytes(int n) {
         byte[] out = new byte[n];
-        new Random().nextBytes(out);
+        RNG.nextBytes(out);
         return out;
     }
 
@@ -295,10 +299,13 @@ public final class Dht {
                         List<Object> values = new ArrayList<>();
                         for (String peer : peers) {
                             int colon = peer.lastIndexOf(':');
-                            byte[] compact = PeerWire.compactPeer(
-                                    peer.substring(0, colon),
-                                    Integer.parseInt(peer.substring(colon + 1)));
-                            if (compact != null) values.add(compact);
+                            if (colon <= 0 || colon + 1 >= peer.length()) continue;
+                            try {
+                                byte[] compact = PeerWire.compactPeer(
+                                        peer.substring(0, colon),
+                                        Integer.parseInt(peer.substring(colon + 1)));
+                                if (compact != null) values.add(compact);
+                            } catch (NumberFormatException ignored) {}
                         }
                         reply.put("values", values);
                     } else {
@@ -310,11 +317,12 @@ public final class Dht {
                     byte[] infoHash = Bencode.bytes(args, "info_hash");
                     byte[] token = Bencode.bytes(args, "token");
                     if (infoHash == null || token == null
-                            || !Arrays.equals(token, tokenFor(packet.host))) {
+                            || !isValidToken(packet.host, token)) {
                         transport.send(packet.host, packet.port,
                                 error(tx, 203, "bad token"));
                         return;
                     }
+                    pruneExpiredPeers();
                     long implied = Bencode.num(args, "implied_port", 0);
                     int port = implied != 0 ? packet.port
                             : (int) Bencode.num(args, "port", packet.port);
@@ -335,19 +343,40 @@ public final class Dht {
         }
     }
 
-    byte[] tokenFor(String host) {
-        if (System.currentTimeMillis() - tokenSecretAt > 10 * 60 * 1000) {
-            // Rotate, but accept the previous secret during the grace
-            // period by keeping tokens valid for two rotations: simplest
-            // correct-enough approach is a 10-minute secret with the
-            // previous one checked in announce via tokenFor at query time.
-            tokenSecret = randomBytes(8);
-            tokenSecretAt = System.currentTimeMillis();
+    private void pruneExpiredPeers() {
+        long now = System.currentTimeMillis();
+        if (now - lastPruneAt < 5 * 60 * 1000L) return;
+        lastPruneAt = now;
+        for (Iterator<Map.Entry<String, Long>> it = announcedAt.entrySet().iterator(); it.hasNext();) {
+            Map.Entry<String, Long> e = it.next();
+            if (now - e.getValue() > PEER_TTL_MS) {
+                announcedPeers.remove(e.getKey());
+                it.remove();
+            }
         }
+    }
+
+    synchronized byte[] tokenFor(String host) {
+        long now = System.currentTimeMillis();
+        if (now - tokenSecretAt > 10 * 60 * 1000L) {
+            prevTokenSecret = tokenSecret;
+            tokenSecret = randomBytes(8);
+            tokenSecretAt = now;
+        }
+        return computeToken(host, tokenSecret);
+    }
+
+    private synchronized boolean isValidToken(String host, byte[] token) {
+        byte[] current = tokenFor(host);
+        if (Arrays.equals(token, current)) return true;
+        return prevTokenSecret != null && Arrays.equals(token, computeToken(host, prevTokenSecret));
+    }
+
+    private static byte[] computeToken(String host, byte[] secret) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-1");
             md.update(host.getBytes(StandardCharsets.UTF_8));
-            md.update(tokenSecret);
+            md.update(secret);
             return Arrays.copyOf(md.digest(), 8);
         } catch (Exception e) {
             return new byte[8];

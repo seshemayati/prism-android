@@ -16,6 +16,22 @@ public final class Db extends SQLiteOpenHelper {
 
     private Db(Context ctx) { super(ctx, "prism.db", null, 4); }
 
+    @Override public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        try { db.enableWriteAheadLogging(); } catch (Exception ignored) {}
+    }
+
+    public void runInTransaction(Runnable work) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            work.run();
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE downloads(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT,final_url TEXT," +
             "file_name TEXT,description TEXT,status TEXT,total_size INTEGER,downloaded INTEGER," +
@@ -41,6 +57,13 @@ public final class Db extends SQLiteOpenHelper {
         upgrade1to2(db); // fresh install: converge on the latest schema
         upgrade2to3(db);
         upgrade3to4(db);
+        ensureIndexes(db);
+    }
+
+    private void ensureIndexes(SQLiteDatabase db) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_added_at ON downloads(added_at DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_queue_id ON downloads(queue_id)");
     }
 
     /** v1 -> v2 (Phase 2): additive columns/tables only, Phase 1 rows and
@@ -54,6 +77,12 @@ public final class Db extends SQLiteOpenHelper {
         if (o < 2) upgrade1to2(db);
         if (o < 3) upgrade2to3(db);
         if (o < 4) upgrade3to4(db);
+        ensureIndexes(db);
+    }
+
+    @Override public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (!db.isReadOnly()) ensureIndexes(db);
     }
 
     /** v2 -> v3 (Phase 3 protocols): additive columns only. */
@@ -146,77 +175,186 @@ public final class Db extends SQLiteOpenHelper {
     public void update(DownloadItem d) {
         getWritableDatabase().update("downloads", values(d), "id=?", new String[]{String.valueOf(d.id)});
     }
+    public void updateStatus(long id, String status) {
+        ContentValues v = new ContentValues(1);
+        v.put("status", status);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateStatusAndError(long id, String status, String error) {
+        ContentValues v = new ContentValues(2);
+        v.put("status", status);
+        v.put("error", error == null ? "" : error);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateCheckpoint(long id, String finalUrl, String etag, String lastModified,
+                                 long totalSize, boolean resumable, String segments, long downloaded) {
+        ContentValues v = new ContentValues(7);
+        v.put("final_url", finalUrl);
+        v.put("etag", etag);
+        v.put("last_modified", lastModified);
+        v.put("total_size", totalSize);
+        v.put("resumable", resumable ? 1 : 0);
+        v.put("segments", segments == null ? "" : segments);
+        v.put("downloaded", downloaded);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateProtoCheckpoint(long id, String protoState, long downloaded, long totalSize) {
+        ContentValues v = new ContentValues(3);
+        v.put("proto_state", protoState == null ? "" : protoState);
+        v.put("downloaded", downloaded);
+        if (totalSize > 0) v.put("total_size", totalSize);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateProgress(long id, long downloaded, long totalSize) {
+        ContentValues v = new ContentValues(2);
+        v.put("downloaded", downloaded);
+        if (totalSize > 0) v.put("total_size", totalSize);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateUploaded(long id, long uploaded) {
+        ContentValues v = new ContentValues(1);
+        v.put("uploaded", uploaded);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateChecksumStatus(long id, String checksumStatus) {
+        ContentValues v = new ContentValues(1);
+        v.put("checksum_status", checksumStatus == null ? "" : checksumStatus);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
+    public void updateTarget(long id, String targetUri, String savePath) {
+        ContentValues v = new ContentValues(2);
+        v.put("target_uri", targetUri);
+        v.put("save_path", savePath == null ? "" : savePath);
+        getWritableDatabase().update("downloads", v, "id=?", new String[]{String.valueOf(id)});
+    }
     public void deleteDownload(long id) {
         getWritableDatabase().delete("downloads", "id=?", new String[]{String.valueOf(id)});
     }
 
-    private DownloadItem read(Cursor c) {
+    private static final class DownloadCols {
+        final int id, url, finalUrl, fileName, description, status, totalSize, downloaded,
+                categoryId, queueId, connections, speedLimit, targetUri, savePath, etag,
+                lastModified, segments, resumable, openWhenFinished, error, addedAt, finishedAt,
+                referer, userAgent, cookies, headers, checksum, checksumStatus, mirrors, username,
+                passwordEnc, authMode, domain, proxyMode, proxyHost, proxyPort, proxyUsername,
+                proxyPasswordEnc, grabberProjectId, kind, protoState, extraUri, infoHash,
+                uploaded, saveSubdir, conflictMode;
+        DownloadCols(Cursor c) {
+            id = c.getColumnIndexOrThrow("id");
+            url = c.getColumnIndexOrThrow("url");
+            finalUrl = c.getColumnIndexOrThrow("final_url");
+            fileName = c.getColumnIndexOrThrow("file_name");
+            description = c.getColumnIndexOrThrow("description");
+            status = c.getColumnIndexOrThrow("status");
+            totalSize = c.getColumnIndexOrThrow("total_size");
+            downloaded = c.getColumnIndexOrThrow("downloaded");
+            categoryId = c.getColumnIndexOrThrow("category_id");
+            queueId = c.getColumnIndexOrThrow("queue_id");
+            connections = c.getColumnIndexOrThrow("connections");
+            speedLimit = c.getColumnIndexOrThrow("speed_limit");
+            targetUri = c.getColumnIndexOrThrow("target_uri");
+            savePath = c.getColumnIndexOrThrow("save_path");
+            etag = c.getColumnIndexOrThrow("etag");
+            lastModified = c.getColumnIndexOrThrow("last_modified");
+            segments = c.getColumnIndexOrThrow("segments");
+            resumable = c.getColumnIndexOrThrow("resumable");
+            openWhenFinished = c.getColumnIndexOrThrow("open_when_finished");
+            error = c.getColumnIndexOrThrow("error");
+            addedAt = c.getColumnIndexOrThrow("added_at");
+            finishedAt = c.getColumnIndexOrThrow("finished_at");
+            referer = c.getColumnIndex("referer");
+            userAgent = c.getColumnIndex("user_agent");
+            cookies = c.getColumnIndex("cookies");
+            headers = c.getColumnIndex("headers");
+            checksum = c.getColumnIndex("checksum");
+            checksumStatus = c.getColumnIndex("checksum_status");
+            mirrors = c.getColumnIndex("mirrors");
+            username = c.getColumnIndex("username");
+            passwordEnc = c.getColumnIndex("password_enc");
+            authMode = c.getColumnIndex("auth_mode");
+            domain = c.getColumnIndex("domain");
+            proxyMode = c.getColumnIndex("proxy_mode");
+            proxyHost = c.getColumnIndex("proxy_host");
+            proxyPort = c.getColumnIndex("proxy_port");
+            proxyUsername = c.getColumnIndex("proxy_username");
+            proxyPasswordEnc = c.getColumnIndex("proxy_password_enc");
+            grabberProjectId = c.getColumnIndex("grabber_project_id");
+            kind = c.getColumnIndex("kind");
+            protoState = c.getColumnIndex("proto_state");
+            extraUri = c.getColumnIndex("extra_uri");
+            infoHash = c.getColumnIndex("info_hash");
+            uploaded = c.getColumnIndex("uploaded");
+            saveSubdir = c.getColumnIndex("save_subdir");
+            conflictMode = c.getColumnIndex("conflict_mode");
+        }
+    }
+
+    private DownloadItem read(Cursor c, DownloadCols k) {
         DownloadItem d = new DownloadItem();
-        d.id = c.getLong(c.getColumnIndexOrThrow("id"));
-        d.url = orEmpty(c.getString(c.getColumnIndexOrThrow("url")));
-        d.finalUrl = orEmpty(c.getString(c.getColumnIndexOrThrow("final_url")));
-        d.fileName = orEmpty(c.getString(c.getColumnIndexOrThrow("file_name")));
-        d.description = orEmpty(c.getString(c.getColumnIndexOrThrow("description")));
-        d.status = orEmpty(c.getString(c.getColumnIndexOrThrow("status")));
+        d.id = c.getLong(k.id);
+        d.url = orEmpty(c.getString(k.url));
+        d.finalUrl = orEmpty(c.getString(k.finalUrl));
+        d.fileName = orEmpty(c.getString(k.fileName));
+        d.description = orEmpty(c.getString(k.description));
+        d.status = orEmpty(c.getString(k.status));
         if (d.status.isEmpty()) d.status = "paused";
-        d.totalSize = c.getLong(c.getColumnIndexOrThrow("total_size"));
-        d.downloaded = c.getLong(c.getColumnIndexOrThrow("downloaded"));
-        d.categoryId = orEmpty(c.getString(c.getColumnIndexOrThrow("category_id")));
+        d.totalSize = c.getLong(k.totalSize);
+        d.downloaded = c.getLong(k.downloaded);
+        d.categoryId = orEmpty(c.getString(k.categoryId));
         if (d.categoryId.isEmpty()) d.categoryId = "other";
-        d.queueId = c.getLong(c.getColumnIndexOrThrow("queue_id"));
-        d.connections = c.getInt(c.getColumnIndexOrThrow("connections"));
-        d.speedLimit = c.getLong(c.getColumnIndexOrThrow("speed_limit"));
-        d.targetUri = orEmpty(c.getString(c.getColumnIndexOrThrow("target_uri")));
-        d.savePath = orEmpty(c.getString(c.getColumnIndexOrThrow("save_path")));
-        d.etag = orEmpty(c.getString(c.getColumnIndexOrThrow("etag")));
-        d.lastModified = orEmpty(c.getString(c.getColumnIndexOrThrow("last_modified")));
-        d.segments = orEmpty(c.getString(c.getColumnIndexOrThrow("segments")));
-        d.resumable = c.getInt(c.getColumnIndexOrThrow("resumable")) != 0;
-        d.openWhenFinished = c.getInt(c.getColumnIndexOrThrow("open_when_finished")) != 0;
-        d.error = orEmpty(c.getString(c.getColumnIndexOrThrow("error")));
-        d.addedAt = c.getLong(c.getColumnIndexOrThrow("added_at"));
-        d.finishedAt = c.getLong(c.getColumnIndexOrThrow("finished_at"));
-        d.referer = col(c, "referer"); d.userAgent = col(c, "user_agent");
-        d.cookies = col(c, "cookies"); d.headers = col(c, "headers");
-        d.checksum = col(c, "checksum"); d.checksumStatus = col(c, "checksum_status");
-        d.mirrors = col(c, "mirrors"); d.username = col(c, "username");
-        d.passwordEnc = col(c, "password_enc");
-        d.authMode = col(c, "auth_mode"); if (d.authMode.isEmpty()) d.authMode = "auto";
-        d.domain = col(c, "domain"); d.proxyMode = col(c, "proxy_mode");
-        d.proxyHost = col(c, "proxy_host");
-        int pp = c.getColumnIndex("proxy_port");
-        d.proxyPort = pp >= 0 ? c.getInt(pp) : 0;
-        d.proxyUsername = col(c, "proxy_username");
-        d.proxyPasswordEnc = col(c, "proxy_password_enc");
-        int gp = c.getColumnIndex("grabber_project_id");
-        d.grabberProjectId = gp >= 0 ? c.getLong(gp) : 0;
-        d.kind = col(c, "kind"); if (d.kind.isEmpty()) d.kind = "http";
-        d.protoState = col(c, "proto_state");
-        d.extraUri = col(c, "extra_uri");
-        d.infoHash = col(c, "info_hash");
-        int up = c.getColumnIndex("uploaded");
-        d.uploaded = up >= 0 ? c.getLong(up) : 0;
-        d.saveSubdir = col(c, "save_subdir");
-        d.conflictMode = col(c, "conflict_mode");
+        d.queueId = c.getLong(k.queueId);
+        d.connections = c.getInt(k.connections);
+        d.speedLimit = c.getLong(k.speedLimit);
+        d.targetUri = orEmpty(c.getString(k.targetUri));
+        d.savePath = orEmpty(c.getString(k.savePath));
+        d.etag = orEmpty(c.getString(k.etag));
+        d.lastModified = orEmpty(c.getString(k.lastModified));
+        d.segments = orEmpty(c.getString(k.segments));
+        d.resumable = c.getInt(k.resumable) != 0;
+        d.openWhenFinished = c.getInt(k.openWhenFinished) != 0;
+        d.error = orEmpty(c.getString(k.error));
+        d.addedAt = c.getLong(k.addedAt);
+        d.finishedAt = c.getLong(k.finishedAt);
+        d.referer = strAt(c, k.referer); d.userAgent = strAt(c, k.userAgent);
+        d.cookies = strAt(c, k.cookies); d.headers = strAt(c, k.headers);
+        d.checksum = strAt(c, k.checksum); d.checksumStatus = strAt(c, k.checksumStatus);
+        d.mirrors = strAt(c, k.mirrors); d.username = strAt(c, k.username);
+        d.passwordEnc = strAt(c, k.passwordEnc);
+        d.authMode = strAt(c, k.authMode); if (d.authMode.isEmpty()) d.authMode = "auto";
+        d.domain = strAt(c, k.domain); d.proxyMode = strAt(c, k.proxyMode);
+        d.proxyHost = strAt(c, k.proxyHost);
+        d.proxyPort = k.proxyPort >= 0 ? c.getInt(k.proxyPort) : 0;
+        d.proxyUsername = strAt(c, k.proxyUsername);
+        d.proxyPasswordEnc = strAt(c, k.proxyPasswordEnc);
+        d.grabberProjectId = k.grabberProjectId >= 0 ? c.getLong(k.grabberProjectId) : 0;
+        d.kind = strAt(c, k.kind); if (d.kind.isEmpty()) d.kind = "http";
+        d.protoState = strAt(c, k.protoState);
+        d.extraUri = strAt(c, k.extraUri);
+        d.infoHash = strAt(c, k.infoHash);
+        d.uploaded = k.uploaded >= 0 ? c.getLong(k.uploaded) : 0;
+        d.saveSubdir = strAt(c, k.saveSubdir);
+        d.conflictMode = strAt(c, k.conflictMode);
         return d;
     }
     private static String orEmpty(String s) { return s == null ? "" : s; }
-    private static String col(Cursor c, String name) {
-        int i = c.getColumnIndex(name);
-        return i >= 0 ? orEmpty(c.getString(i)) : "";
+    private static String strAt(Cursor c, int idx) {
+        return idx >= 0 ? orEmpty(c.getString(idx)) : "";
     }
 
     public List<DownloadItem> downloads() {
         List<DownloadItem> out = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query("downloads", null, null, null, null, null, "added_at DESC")) {
-            while (c.moveToNext()) out.add(read(c));
+            if (c.moveToFirst()) {
+                DownloadCols cols = new DownloadCols(c);
+                do { out.add(read(c, cols)); } while (c.moveToNext());
+            }
         }
         return out;
     }
     public DownloadItem download(long id) {
         try (Cursor c = getReadableDatabase().query("downloads", null, "id=?",
                 new String[]{String.valueOf(id)}, null, null, null)) {
-            return c.moveToFirst() ? read(c) : null;
+            return c.moveToFirst() ? read(c, new DownloadCols(c)) : null;
         }
     }
     /** Process death recovery: anything mid-flight becomes paused/resumable. */
@@ -260,24 +398,31 @@ public final class Db extends SQLiteOpenHelper {
     public List<DownloadQueue> queues() {
         List<DownloadQueue> out = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query("queues", null, null, null, null, null, "position ASC")) {
-            while (c.moveToNext()) {
-                DownloadQueue q = new DownloadQueue();
-                q.id = c.getLong(0); q.name = c.getString(1); q.maxConcurrent = c.getInt(2);
-                q.speedLimit = c.getLong(3); q.position = c.getInt(4); q.running = c.getInt(5) != 0;
-                com.sepehr.prism.core.Schedule sc = q.schedule;
-                int i;
-                if ((i = c.getColumnIndex("sched_enabled")) >= 0) sc.enabled = c.getInt(i) != 0;
-                if ((i = c.getColumnIndex("sched_start")) >= 0) sc.startTime = c.getString(i);
-                if ((i = c.getColumnIndex("sched_stop")) >= 0) sc.stopTime = c.getString(i);
-                if ((i = c.getColumnIndex("sched_days")) >= 0)
-                    sc.days = com.sepehr.prism.core.Schedule.parseDays(c.getString(i));
-                if ((i = c.getColumnIndex("sched_once")) >= 0) sc.onceDate = c.getString(i);
-                if ((i = c.getColumnIndex("sched_retry")) >= 0) sc.retryFailed = c.getInt(i) != 0;
-                if ((i = c.getColumnIndex("sched_on_complete")) >= 0) {
-                    String oc = c.getString(i);
-                    sc.onComplete = oc == null || oc.isEmpty() ? "none" : oc;
-                }
-                out.add(q);
+            if (c.moveToFirst()) {
+                int iEn = c.getColumnIndex("sched_enabled");
+                int iSt = c.getColumnIndex("sched_start");
+                int iSp = c.getColumnIndex("sched_stop");
+                int iDy = c.getColumnIndex("sched_days");
+                int iOn = c.getColumnIndex("sched_once");
+                int iRt = c.getColumnIndex("sched_retry");
+                int iOc = c.getColumnIndex("sched_on_complete");
+                do {
+                    DownloadQueue q = new DownloadQueue();
+                    q.id = c.getLong(0); q.name = c.getString(1); q.maxConcurrent = c.getInt(2);
+                    q.speedLimit = c.getLong(3); q.position = c.getInt(4); q.running = c.getInt(5) != 0;
+                    com.sepehr.prism.core.Schedule sc = q.schedule;
+                    if (iEn >= 0) sc.enabled = c.getInt(iEn) != 0;
+                    if (iSt >= 0) sc.startTime = c.getString(iSt);
+                    if (iSp >= 0) sc.stopTime = c.getString(iSp);
+                    if (iDy >= 0) sc.days = com.sepehr.prism.core.Schedule.parseDays(c.getString(iDy));
+                    if (iOn >= 0) sc.onceDate = c.getString(iOn);
+                    if (iRt >= 0) sc.retryFailed = c.getInt(iRt) != 0;
+                    if (iOc >= 0) {
+                        String oc = c.getString(iOc);
+                        sc.onComplete = oc == null || oc.isEmpty() ? "none" : oc;
+                    }
+                    out.add(q);
+                } while (c.moveToNext());
             }
         }
         return out;

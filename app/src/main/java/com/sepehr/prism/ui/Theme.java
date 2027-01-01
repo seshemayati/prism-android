@@ -107,6 +107,10 @@ public final class Theme {
         return new Theme(dark, s.accent());
     }
 
+    public Theme withAccent(String accentName) {
+        return new Theme(this.dark, accentName);
+    }
+
     public int statusColor(String status) {
         switch (status) {
             case "downloading": case "connecting": return accent;
@@ -146,15 +150,22 @@ public final class Theme {
 
     static final class RadialGradientDrawable extends Drawable {
         private final int color; private final float cx, cy;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private int lastW = -1, lastH = -1, lastLeft, lastTop;
         RadialGradientDrawable(int color, float cx, float cy) { this.color = color; this.cx = cx; this.cy = cy; }
         @Override public void draw(android.graphics.Canvas canvas) {
             android.graphics.Rect b = getBounds();
-            float radius = Math.max(b.width(), b.height()) * 0.65f;
-            android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            p.setShader(new android.graphics.RadialGradient(
-                    b.left + cx * b.width(), b.top + cy * b.height(), radius,
-                    color, Color.TRANSPARENT, android.graphics.Shader.TileMode.CLAMP));
-            canvas.drawRect(b, p);
+            int w = b.width(), h = b.height();
+            if (w <= 0 || h <= 0) return;
+            if (w != lastW || h != lastH || b.left != lastLeft || b.top != lastTop) {
+                lastW = w; lastH = h; lastLeft = b.left; lastTop = b.top;
+                float radius = Math.max(w, h) * 0.65f;
+                paint.setShader(new android.graphics.RadialGradient(
+                        b.left + cx * w, b.top + cy * h, radius,
+                        color, Color.TRANSPARENT, android.graphics.Shader.TileMode.CLAMP));
+            }
+            canvas.drawRect(b, paint);
         }
         @Override public void setAlpha(int a) {}
         @Override public void setColorFilter(android.graphics.ColorFilter f) {}

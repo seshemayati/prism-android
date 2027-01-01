@@ -39,8 +39,14 @@ public final class AllLinksActivity extends Activity {
     private final Map<AllLinks.Entry, TextView> sizeViews = new HashMap<>();
     private List<Category> cats;
     private List<DownloadQueue> queues;
+    private volatile boolean cancelled;
     private static final int REQ_FILE = 61;
     private static final int REQ_FOLDER = 62;
+
+    @Override protected void onDestroy() {
+        cancelled = true;
+        super.onDestroy();
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -333,6 +339,7 @@ public final class AllLinksActivity extends Activity {
         Toast.makeText(this, i18n.t("Checking…"), Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             for (AllLinks.Entry entry : targets) {
+                if (cancelled || isFinishing() || isDestroyed()) return;
                 if (!entry.url.startsWith("http")) continue;
                 try {
                     DownloadEngine.Request req = new DownloadEngine.Request();
@@ -342,6 +349,7 @@ public final class AllLinksActivity extends Activity {
                     entry.size = p.totalSize;
                 } catch (Exception ignored) { entry.size = -1; }
                 runOnUiThread(() -> {
+                    if (cancelled || isFinishing() || isDestroyed()) return;
                     TextView size = sizeViews.get(entry);
                     if (size != null && entry.size > 0) {
                         size.setText(Format.bytes(entry.size));
@@ -360,10 +368,12 @@ public final class AllLinksActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        String catKey = catSp.getSelectedItemPosition() == 0 ? "auto"
-                : cats.get(catSp.getSelectedItemPosition() - 1).key;
-        long queueId = queues.isEmpty() ? 0
-                : queues.get(queueSp.getSelectedItemPosition()).id;
+        int catPos = catSp.getSelectedItemPosition();
+        String catKey = catPos <= 0 || catPos - 1 >= cats.size() ? "auto"
+                : cats.get(catPos - 1).key;
+        int qPos = queueSp.getSelectedItemPosition();
+        long queueId = queues.isEmpty() || qPos < 0 ? 0
+                : queues.get(Math.min(qPos, queues.size() - 1)).id;
         int conns = Math.max(1, Math.min(manager.settings().maxConnections(),
                 Dialogs.parseInt(connIn.getText().toString())));
         List<String> urls = new ArrayList<>();
@@ -410,19 +420,24 @@ public final class AllLinksActivity extends Activity {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int n;
-                while (in != null && (n = in.read(buf)) > 0)
-                    out.write(buf, 0, n);
+                while (in != null && (n = in.read(buf)) >= 0) {
+                    if (n > 0) out.write(buf, 0, n);
+                    if (out.size() > 1024 * 1024) break;
+                }
                 String text = new String(out.toByteArray(),
                         StandardCharsets.UTF_8);
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     textIn.setText(text.length() > 20000
                             ? text.substring(0, 20000) : text);
                     analyze();
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this,
-                        String.valueOf(e.getMessage()),
-                        Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, String.valueOf(e.getMessage()),
+                            Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }

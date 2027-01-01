@@ -23,10 +23,9 @@ public final class SecretBox {
     private SecretBox() {}
     private static final String ALIAS = "prism-secrets";
     private static SecretKey key;
-    private static boolean keyFailed;
 
     private static synchronized SecretKey key() {
-        if (key != null || keyFailed) return key;
+        if (key != null) return key;
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
@@ -43,8 +42,8 @@ public final class SecretBox {
                         .build());
                 key = gen.generateKey();
             }
-        } catch (Exception e) {
-            keyFailed = true;
+        } catch (Exception ignored) {
+            return null;
         }
         return key;
     }
@@ -75,6 +74,7 @@ public final class SecretBox {
         if (k == null) return "";
         try {
             byte[] all = Base64.decode(stored.substring(5), Base64.NO_WRAP);
+            if (all.length <= 12) return "";
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, k,
                     new GCMParameterSpec(128, all, 0, 12));

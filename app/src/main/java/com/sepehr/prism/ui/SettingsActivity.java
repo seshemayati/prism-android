@@ -99,12 +99,9 @@ public final class SettingsActivity extends Activity {
         for (String accent : Theme.ACCENTS) {
             Button b = new Button(this);
             b.setText("");
-            // swatch colour = that accent's solid in current theme
-            Settings tmp = settings;
-            String prev = tmp.accent();
-            tmp.put("appearance.accent", accent);
-            Theme t2 = Theme.from(this);
-            tmp.put("appearance.accent", prev);
+            // swatch colour = that accent's solid in current theme;
+            // preview via withAccent, never by temporarily saving
+            Theme t2 = th.withAccent(accent);
             boolean chosen = settings.accent().equals(accent);
             b.setBackground(th.pill(chosen ? t2.accentSolid : th.controlBg,
                     Ui.density(this)));
@@ -825,13 +822,21 @@ public final class SettingsActivity extends Activity {
     private void writeTo(Uri uri, String text) {
         new Thread(() -> {
             try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null)
+                    throw new java.io.IOException("Cannot open output stream");
                 out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                runOnUiThread(() -> Toast.makeText(this, i18n.t("Exported"),
-                        Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, i18n.t("Exported"),
+                            Toast.LENGTH_SHORT).show();
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this,
-                        i18n.t("Export failed") + ": " + e.getMessage(),
-                        Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this,
+                            i18n.t("Export failed") + ": " + e.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }
@@ -839,17 +844,32 @@ public final class SettingsActivity extends Activity {
     private void readFrom(Uri uri, java.util.function.Consumer<String> done) {
         new Thread(() -> {
             try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null)
+                    throw new java.io.IOException("Cannot open input stream");
                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int n;
-                while (in != null && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+                int total = 0;
+                while ((n = in.read(buf)) >= 0) {
+                    if (n == 0) continue;
+                    total += n;
+                    if (total > 16 * 1024 * 1024)
+                        throw new java.io.IOException("File too large");
+                    out.write(buf, 0, n);
+                }
                 String text = new String(out.toByteArray(),
                         java.nio.charset.StandardCharsets.UTF_8);
-                runOnUiThread(() -> done.accept(text));
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    done.accept(text);
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this,
-                        i18n.t("Import failed") + ": " + e.getMessage(),
-                        Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this,
+                            i18n.t("Import failed") + ": " + e.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }

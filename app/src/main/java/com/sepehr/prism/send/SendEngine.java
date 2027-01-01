@@ -214,6 +214,7 @@ public final class SendEngine {
     private Incoming incoming;
     private KeyStore keyStore;
     private boolean historyLoaded;
+    private volatile List<Map<String, Object>> cachedFavourites;
 
     private SendEngine(Context ctx) {
         this.ctx = ctx;
@@ -615,8 +616,16 @@ public final class SendEngine {
         else if (n.contains("veth") || n.contains("docker")
                 || n.contains("bridge") || n.contains("virbr")) kind = 1;
         else kind = 3;
-        boolean priv = ip.startsWith("192.168.") || ip.startsWith("10.")
-                || ip.matches("172\\.(1[6-9]|2[0-9]|3[01])\\..*");
+        boolean priv = ip.startsWith("192.168.") || ip.startsWith("10.");
+        if (!priv && ip.startsWith("172.")) {
+            int dot = ip.indexOf('.', 4);
+            if (dot > 4) {
+                try {
+                    int second = Integer.parseInt(ip.substring(4, dot));
+                    priv = second >= 16 && second <= 31;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
         return kind * 2 + (priv ? 1 : 0);
     }
 
@@ -872,14 +881,14 @@ public final class SendEngine {
         scanning = true;
         emitStatus();
         try {
-            List<String> targets = new ArrayList<>();
+            Set<String> targetSet = new LinkedHashSet<>();
             int used = 0;
             for (Iface i : ifaces) {
                 if (i.rank < 6) continue; // wifi/cable/other real networks
                 if (++used > 2) break;
-                for (String ip : LocalSend.neighbours(i.ip, i.prefix))
-                    if (!targets.contains(ip)) targets.add(ip);
+                targetSet.addAll(LocalSend.neighbours(i.ip, i.prefix));
             }
+            List<String> targets = new ArrayList<>(targetSet);
             ExecutorService pool = Executors.newFixedThreadPool(64);
             final CountDownLatch done = new CountDownLatch(targets.size());
             for (final String ip : targets) {
@@ -901,7 +910,7 @@ public final class SendEngine {
                 });
             }
             pool.shutdown();
-            done.await(30, TimeUnit.SECONDS);
+            if (!done.await(30, TimeUnit.SECONDS)) pool.shutdownNow();
         } catch (Exception ignored) {
         } finally {
             scanning = false;
@@ -1024,6 +1033,8 @@ public final class SendEngine {
 
     // ---------------------------------------------------------- favourites
     private List<Map<String, Object>> favourites() {
+        List<Map<String, Object>> cached = cachedFavourites;
+        if (cached != null) return copyFavourites(cached);
         List<Map<String, Object>> out = new ArrayList<>();
         try {
             Object v = Json.parse(Db.get(ctx).setting("send.favourites", "[]"));
@@ -1033,6 +1044,15 @@ public final class SendEngine {
                     if (m != null) out.add(m);
                 }
         } catch (Exception ignored) {}
+        cachedFavourites = Collections.unmodifiableList(copyFavourites(out));
+        return out;
+    }
+
+    private static List<Map<String, Object>> copyFavourites(
+            List<Map<String, Object>> in) {
+        List<Map<String, Object>> out = new ArrayList<>(in.size());
+        for (Map<String, Object> m : in)
+            out.add(new LinkedHashMap<>(m));
         return out;
     }
 
@@ -1065,6 +1085,7 @@ public final class SendEngine {
             favs.add(f);
         }
         Db.get(ctx).putSetting("send.favourites", Json.write(favs));
+        cachedFavourites = Collections.unmodifiableList(copyFavourites(favs));
         refreshFavourites();
         emitDevices();
         return null;
@@ -1148,40 +1169,45 @@ public final class SendEngine {
         byte[] body = LocalSend.encodeDeviceInfo(ourInfo(null), true)
                 .getBytes(StandardCharsets.UTF_8);
         c.setFixedLengthStreamingMode(body.length);
-        try (OutputStream out = c.getOutputStream()) { out.write(body); }
-        int code = c.getResponseCode();
-        if (code < 200 || code >= 300) {
-            c.disconnect();
-            throw new SendException("notCompatible");
-        }
-        String text = new String(readAll(c.getInputStream(), 1 << 20),
-                StandardCharsets.UTF_8);
-        RegisterResult r = new RegisterResult();
         try {
-            r.info = LocalSend.parseDeviceInfo(text);
-        } catch (Exception e) {
-            throw new SendException("notCompatible");
+            try (OutputStream out = c.getOutputStream()) { out.write(body); }
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300)
+                throw new SendException("notCompatible");
+            String text = new String(readAll(c.getInputStream(), 1 << 20),
+                    StandardCharsets.UTF_8);
+            RegisterResult r = new RegisterResult();
+            try {
+                r.info = LocalSend.parseDeviceInfo(text);
+            } catch (Exception e) {
+                throw new SendException("notCompatible");
+            }
+            r.peerFingerprint = conn.trust == null ? null
+                    : conn.trust.peerFingerprint;
+            return r;
+        } finally {
+            c.disconnect();
         }
-        r.peerFingerprint = conn.trust == null ? null
-                : conn.trust.peerFingerprint;
-        return r;
     }
 
     private void postCancel(Device dev, String sessionId) {
+        HttpURLConnection c = null;
         try {
             String path = LocalSend.API + "/cancel"
                     + (sessionId == null ? ""
                        : "?sessionId=" + URLEncoder.encode(sessionId, "UTF-8"));
             Conn conn = openConn(dev.https, dev.ip, dev.port, path,
                     dev.verified ? dev.fingerprint : null);
-            HttpURLConnection c = conn.http;
+            c = conn.http;
             c.setRequestMethod("POST");
             c.setConnectTimeout(3000);
             c.setReadTimeout(3000);
             c.setFixedLengthStreamingMode(0);
             c.getResponseCode();
-            c.disconnect();
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     // ------------------------------------------------------------ sending
@@ -1473,7 +1499,10 @@ public final class SendEngine {
         pool.shutdown();
         try {
             done.await();
-        } catch (InterruptedException ignored) {}
+        } catch (InterruptedException e) {
+            pool.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
         if (t.cancelled.get()) return;
         if (failures.isEmpty()) {
             finish(t, LocalSend.State.DONE, null);
@@ -1541,6 +1570,7 @@ public final class SendEngine {
                 return out;
             } finally {
                 t.activeConns.remove(c);
+                c.disconnect();
             }
         } catch (Exception e) {
             out.kind = t.cancelled.get() ? "cancelled" : netError(e);
@@ -1592,7 +1622,10 @@ public final class SendEngine {
                 });
             }
             pool.shutdown();
-            try { done.await(); } catch (InterruptedException ignored) {}
+            try { done.await(); } catch (InterruptedException e) {
+                pool.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
             return failures.isEmpty() ? null : failures.get(0);
         }
         return upload(t, dev, session, f, token, 0, f.size, false);
@@ -1656,6 +1689,7 @@ public final class SendEngine {
                 return code == 507 ? "otherDiskFull" : "otherDeviceError";
             } finally {
                 t.activeConns.remove(c);
+                c.disconnect();
             }
         } catch (Exception e) {
             rollbackProgress(t, f, attempt.get());
@@ -1667,23 +1701,26 @@ public final class SendEngine {
     }
 
     private InputStream openAt(Uri uri, long offset) {
+        android.os.ParcelFileDescriptor pfd = null;
         try {
             if (offset == 0)
                 return ctx.getContentResolver().openInputStream(uri);
-            android.os.ParcelFileDescriptor pfd = ctx.getContentResolver()
-                    .openFileDescriptor(uri, "r");
+            pfd = ctx.getContentResolver().openFileDescriptor(uri, "r");
             if (pfd == null) return null;
             java.nio.channels.FileChannel channel =
                     new FileInputStream(pfd.getFileDescriptor()).getChannel();
             channel.position(offset);
             final InputStream in = java.nio.channels.Channels
                     .newInputStream(channel);
+            final android.os.ParcelFileDescriptor owned = pfd;
+            pfd = null;
             return new FilterInputStream(in) {
                 @Override public void close() throws IOException {
-                    try { super.close(); } finally { pfd.close(); }
+                    try { super.close(); } finally { owned.close(); }
                 }
             };
         } catch (Exception e) {
+            if (pfd != null) try { pfd.close(); } catch (Exception ignored) {}
             return null;
         }
     }
@@ -1887,7 +1924,11 @@ public final class SendEngine {
             while ((c = in.read()) >= 0) {
                 any = true;
                 if (c == '\n') break;
-                if (c != '\r') b.append((char) c);
+                if (c != '\r') {
+                    if (b.length() >= 8192)
+                        throw new IOException("chunk line too long");
+                    b.append((char) c);
+                }
             }
             return any ? b.toString() : null;
         }
@@ -2303,6 +2344,9 @@ public final class SendEngine {
         int result = writeUpload(req, claim);
         if (result == 200) {
             boolean complete;
+            boolean failedCleanup = false;
+            boolean allOver = false;
+            String uriToDelete = null;
             synchronized (claim.inc) {
                 claim.file.busy = false;
                 if (part) {
@@ -2320,9 +2364,26 @@ public final class SendEngine {
                 }
                 complete = LocalSend.rangesComplete(claim.file.rangesDone,
                         claim.file.dto.size);
+                // Last sibling part of an already-failed file: nobody else
+                // will remove the partial target or end the session.
+                if (!complete && claim.file.failed
+                        && claim.file.rangesBusy.isEmpty()) {
+                    failedCleanup = true;
+                    if (!claim.file.done) uriToDelete = claim.file.targetUri;
+                    long got = claim.file.received.getAndSet(0);
+                    claim.transfer.doneCounter.addAndGet(-Math.min(got,
+                            claim.transfer.doneCounter.get()));
+                    allOver = incomingOver(claim.inc);
+                }
             }
             if (complete) finishFile(claim, out);
-            else writeStatus(out, 200, null);
+            else if (failedCleanup) {
+                if (uriToDelete != null) Storage.delete(ctx, uriToDelete);
+                if (allOver && !claim.inc.cancelled.get())
+                    endSession(claim.inc, claim.transfer, true);
+                else emitTransfer(claim.transfer);
+                writeStatus(out, 200, null);
+            } else writeStatus(out, 200, null);
         } else {
             failFile(claim, result);
             writeStatus(out, result, "Upload failed");
@@ -2344,7 +2405,7 @@ public final class SendEngine {
             f = inc.files.get(fileId);
             if (f == null || f.token == null || !f.token.equals(token))
                 return 403;
-            if (f.done) return 409;
+            if (f.done || f.failed) return 409;
             if (!part) {
                 if (f.busy || !f.rangesBusy.isEmpty()) return 409;
                 f.busy = true;
@@ -2512,23 +2573,45 @@ public final class SendEngine {
         writeStatus(out, 200, null);
     }
 
+    /** Caller must hold synchronized(inc). Sibling parts still writing to a
+     *  failed file keep the session open until the last one settles. */
+    private boolean incomingOver(Incoming inc) {
+        for (InFile other : inc.files.values()) {
+            if (!other.rangesBusy.isEmpty()) return false;
+            if (other.token != null && !other.done && !other.failed)
+                return false;
+        }
+        return true;
+    }
+
     private void failFile(Claim claim, int code) {
         Incoming inc = claim.inc;
         InFile f = claim.file;
-        // Unfinished pieces are removed (upstream fail_file).
-        if (f.targetUri != null) Storage.delete(ctx, f.targetUri);
         boolean allOver;
+        String uriToDelete = null;
         synchronized (inc) {
             f.failed = true;
             f.busy = false;
-            long got = f.received.getAndSet(0);
-            claim.transfer.doneCounter.addAndGet(
-                    -Math.min(got, claim.transfer.doneCounter.get()));
-            allOver = true;
-            for (InFile other : inc.files.values())
-                if (other.token != null && !other.done && !other.failed)
-                    allOver = false;
+            if (claim.part) {
+                final long failedOffset = claim.offset;
+                f.rangesBusy.removeIf(new java.util.function.Predicate<long[]>() {
+                    @Override public boolean test(long[] r) {
+                        return r[0] == failedOffset;
+                    }
+                });
+            }
+            // Only delete/reset when no sibling part is still writing to the
+            // target; the last sibling to settle does it (see handleUpload).
+            if (f.rangesBusy.isEmpty()) {
+                if (!f.done) uriToDelete = f.targetUri;
+                long got = f.received.getAndSet(0);
+                claim.transfer.doneCounter.addAndGet(
+                        -Math.min(got, claim.transfer.doneCounter.get()));
+            }
+            allOver = incomingOver(inc);
         }
+        // Unfinished pieces are removed (upstream fail_file).
+        if (uriToDelete != null) Storage.delete(ctx, uriToDelete);
         setFileState(claim.transfer, claim.fileId, "failed", null);
         if (code == 507) claim.transfer.error = "diskFull";
         if (allOver && !inc.cancelled.get())
@@ -2753,8 +2836,8 @@ public final class SendEngine {
     }
 
     private void emitTransfer(Transfer t) {
-        t.done = Math.min(t.doneCounter.get(),
-                Math.max(t.total, t.doneCounter.get()));
+        long done = t.doneCounter.get();
+        t.done = t.total > 0 ? Math.min(done, t.total) : done;
         t.speed = t.state == LocalSend.State.SENDING ? (long) t.ema : 0;
         synchronized (t.files) {
             for (FileProgress fp : t.files) {
@@ -2845,7 +2928,8 @@ public final class SendEngine {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[64 * 1024];
         int n;
-        while ((n = in.read(buf)) > 0) {
+        while ((n = in.read(buf)) >= 0) {
+            if (n == 0) continue;
             if (out.size() + n > cap) throw new IOException("too large");
             out.write(buf, 0, n);
         }

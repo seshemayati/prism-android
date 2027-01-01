@@ -22,8 +22,8 @@ public final class ProxySpec {
     public List<String> onlyFor = new ArrayList<>();
 
     public boolean isExplicit() {
-        return (mode.equals("http") || mode.equals("https") || mode.equals("socks5"))
-                && !host.isEmpty() && port > 0;
+        return ("http".equals(mode) || "https".equals(mode) || "socks5".equals(mode))
+                && host != null && !host.isEmpty() && port > 0;
     }
 
     /** Should this URL go through the explicit proxy (bypass/only rules)? */
@@ -75,16 +75,16 @@ public final class ProxySpec {
 
     /** java.net.Proxy for HttpURLConnection; null = system default routing. */
     public Proxy toJavaProxy(String url) {
-        if (mode.equals("none")) return Proxy.NO_PROXY;
+        if ("none".equals(mode)) return Proxy.NO_PROXY;
         if (!appliesTo(url)) return null; // system
-        Proxy.Type type = mode.equals("socks5") ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
+        Proxy.Type type = "socks5".equals(mode) ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
         return new Proxy(type, new InetSocketAddress(host, port));
     }
 
     /** Proxy-Authorization value for HTTP proxies (Basic), or null. */
     public String proxyAuthorization() {
         if (username == null || username.isEmpty()) return null;
-        if (mode.equals("socks5")) return null; // SOCKS auth is in-band, see engine
+        if ("socks5".equals(mode)) return null; // SOCKS auth is in-band, see engine
         return Auth.basic(username, password);
     }
 }

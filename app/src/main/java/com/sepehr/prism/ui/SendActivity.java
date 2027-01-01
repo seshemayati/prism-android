@@ -101,6 +101,9 @@ public final class SendActivity extends Activity
     }
 
     @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (requestDialog != null && requestDialog.isShowing()) requestDialog.dismiss();
+        if (pinDialog != null && pinDialog.isShowing()) pinDialog.dismiss();
         engine.removeListener(this);
         engine.setUiOpen(false);
         if (!engine.anyActiveTransfer()) engine.stop();
@@ -259,7 +262,7 @@ public final class SendActivity extends Activity
         handler.postDelayed(new Runnable() {
             @Override public void run() {
                 renderPending = false;
-                if (!isFinishing()) renderAll();
+                if (!isFinishing() && !isDestroyed()) renderAll();
             }
         }, 300);
     }
@@ -1090,8 +1093,10 @@ public final class SendActivity extends Activity
         if (requestCode == REQ_FILES) {
             List<Uri> uris = new ArrayList<>();
             if (data.getClipData() != null)
-                for (int i = 0; i < data.getClipData().getItemCount(); i++)
-                    uris.add(data.getClipData().getItemAt(i).getUri());
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                    Uri u = data.getClipData().getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
             else if (data.getData() != null) uris.add(data.getData());
             for (Uri uri : uris) {
                 takeRead(uri);
@@ -1230,6 +1235,7 @@ public final class SendActivity extends Activity
                                                 engine.addDevice(address);
                                         handler.post(new Runnable() {
                                             @Override public void run() {
+                                                if (isFinishing() || isDestroyed()) return;
                                                 if (problem != null)
                                                     Toast.makeText(
                                                             SendActivity.this,
@@ -1278,8 +1284,10 @@ public final class SendActivity extends Activity
     }
 
     private void showRequest(final SendEngine.IncomingRequest request) {
-        if (requestDialog != null && requestDialog.isShowing()
-                && request.id.equals(shownRequestId)) return;
+        if (requestDialog != null && requestDialog.isShowing()) {
+            if (request.id.equals(shownRequestId)) return;
+            requestDialog.dismiss();
+        }
         shownRequestId = request.id;
         LinearLayout box = Ui.column(this, 16);
         box.addView(Ui.label(this, i18n.t(
@@ -1439,15 +1447,21 @@ public final class SendActivity extends Activity
     @Override public void onRequest(
             final SendEngine.IncomingRequest request) {
         handler.post(new Runnable() {
-            @Override public void run() { showRequest(request); }
+            @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                showRequest(request);
+            }
         });
     }
-    @Override public void onRequestClosed(String id, final String reason) {
+    @Override public void onRequestClosed(final String id, final String reason) {
         handler.post(new Runnable() {
             @Override public void run() {
-                if (requestDialog != null && requestDialog.isShowing())
-                    requestDialog.dismiss();
-                shownRequestId = null;
+                if (isFinishing() || isDestroyed()) return;
+                if (id != null && id.equals(shownRequestId)) {
+                    if (requestDialog != null && requestDialog.isShowing())
+                        requestDialog.dismiss();
+                    shownRequestId = null;
+                }
                 if ("cancelled".equals(reason))
                     Toast.makeText(SendActivity.this,
                             i18n.t("The other device cancelled"),
@@ -1463,7 +1477,9 @@ public final class SendActivity extends Activity
     @Override public void onMessage(final SendEngine.TextMessage message) {
         handler.post(new Runnable() {
             @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
                 messages.add(0, message);
+                while (messages.size() > 100) messages.remove(messages.size() - 1);
                 renderSoon();
             }
         });
@@ -1472,6 +1488,7 @@ public final class SendActivity extends Activity
             final String device, final boolean wrong) {
         handler.post(new Runnable() {
             @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
                 showPinPrompt(transferId, device, wrong);
             }
         });

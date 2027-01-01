@@ -22,7 +22,15 @@ public final class Batch {
     public static List<String> expand(String pattern) throws BatchException {
         List<Object> parts = parse(pattern); // String literal or List<String> choices
         long count = 1;
-        for (Object p : parts) if (p instanceof List) count *= ((List<?>) p).size();
+        for (Object p : parts) {
+            if (p instanceof List) {
+                int sz = ((List<?>) p).size();
+                if (sz == 0) { count = 0; break; }
+                if (count > MAX_EXPANSION / sz)
+                    throw new BatchException("pattern exceeds limit of " + MAX_EXPANSION + " URLs");
+                count *= sz;
+            }
+        }
         if (count > MAX_EXPANSION)
             throw new BatchException("pattern expands to " + count + " URLs (limit " + MAX_EXPANSION + ")");
         List<String> out = new ArrayList<>();

@@ -29,16 +29,32 @@ public final class DetailsActivity extends Activity {
     private TextView title, stats, facts, statusView, protoFacts;
     private Button pauseResume;
     private Button openButton;
+    private List<Category> cachedCats = Collections.emptyList();
+    private List<DownloadQueue> cachedQueues = Collections.emptyList();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean tickActive;
     private final Runnable tick = new Runnable() {
-        @Override public void run() { update(); handler.postDelayed(this, 500); }
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            boolean active = update();
+            if (active) handler.postDelayed(this, 500);
+            else tickActive = false;
+        }
     };
+    private void ensureTick() {
+        if (!tickActive && !isFinishing() && !isDestroyed()) {
+            tickActive = true;
+            handler.postDelayed(tick, 500);
+        }
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         th = Theme.from(this);
         i18n = I18n.get(this);
         manager = Manager.get(this);
+        cachedCats = manager.db().categories();
+        cachedQueues = manager.db().queues();
         id = getIntent().getLongExtra("id", -1);
 
         ScrollView scroll = new ScrollView(this);
@@ -108,6 +124,7 @@ public final class DetailsActivity extends Activity {
                 manager.pause(id);
             else manager.resume(id);
             update();
+            ensureTick();
         });
         buttons.addView(pauseResume, Ui.weight(1));
         buttons.addView(Ui.gap(this, 8));
@@ -178,6 +195,7 @@ public final class DetailsActivity extends Activity {
         Button verify = Ui.ghostButton(this, th, i18n.t("Verify checksum"), R.drawable.ic_shield_check);
         verify.setOnClickListener(v -> manager.verifyChecksum(id, (ok, detail) ->
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     Toast.makeText(this, i18n.t(ok
                             ? "Checksum verified" : "Checksum mismatch")
                             + " · " + detail, Toast.LENGTH_LONG).show();
@@ -189,8 +207,7 @@ public final class DetailsActivity extends Activity {
         scroll.addView(root);
         Ui.applyInsets(scroll);
         setContentView(scroll);
-        update();
-        handler.postDelayed(tick, 500);
+        if (update()) ensureTick();
     }
 
     private TextView section(String s) {
@@ -200,9 +217,9 @@ public final class DetailsActivity extends Activity {
         return t;
     }
 
-    private void update() {
+    private boolean update() {
         DownloadItem d = manager.db().download(id);
-        if (d == null) { finish(); return; }
+        if (d == null) { finish(); return false; }
         Runner e = manager.engine(id);
         long speed = 0;
         List<Segment> segs = new ArrayList<>();
@@ -265,10 +282,10 @@ public final class DetailsActivity extends Activity {
         }
 
         String catName = d.categoryId;
-        for (Category c : manager.db().categories())
+        for (Category c : cachedCats)
             if (c.key.equals(d.categoryId)) catName = i18n.t(c.name);
         String queueName = "—";
-        for (DownloadQueue q : manager.db().queues()) if (q.id == d.queueId) queueName = q.name;
+        for (DownloadQueue q : cachedQueues) if (q.id == d.queueId) queueName = q.name;
         boolean jalali = i18n.code().equals("fa");
         facts.setText(
                 i18n.t("Size") + ": " + Format.bytes(d.downloaded)
@@ -292,6 +309,8 @@ public final class DetailsActivity extends Activity {
                 + (d.referer.isEmpty() ? "" : "\n" + i18n.t("Referer") + ": " + d.referer)
                 + (d.error.isEmpty() ? "" : "\n" + i18n.t("Failed") + ": " + d.error));
         protoFacts.setText(protoFactsText(d));
+        return d.isActive() || d.status.equals("queued") || seeding
+                || (e != null && e.isRunning());
     }
 
     /** Pieces as map segments (runs of verified pieces). */
@@ -403,8 +422,14 @@ public final class DetailsActivity extends Activity {
         return b.toString();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (update()) ensureTick();
+    }
+
     @Override protected void onDestroy() {
-        handler.removeCallbacks(tick);
+        handler.removeCallbacksAndMessages(null);
+        tickActive = false;
         super.onDestroy();
     }
 }

@@ -95,7 +95,7 @@ public final class Trackers {
         Proto.FetchResult result = fetcher.open(httpAnnounceUrl(tracker, a),
                 null, -1, -1);
         if (result.code >= 400) {
-            result.body.close();
+            result.close();
             throw new IOException("tracker HTTP " + result.code);
         }
         return parseHttpResponse(result.readAll());
@@ -198,7 +198,11 @@ public final class Trackers {
 
     public static Response announceUdp(UdpTransport transport, String tracker,
                                        Announce a) throws IOException {
-        URI uri = URI.create(tracker);
+        URI uri;
+        try { uri = URI.create(tracker); }
+        catch (IllegalArgumentException e) {
+            throw new IOException("bad UDP tracker: " + tracker, e);
+        }
         String host = uri.getHost();
         int port = uri.getPort() > 0 ? uri.getPort() : 80;
         if (host == null) throw new IOException("bad UDP tracker: " + tracker);

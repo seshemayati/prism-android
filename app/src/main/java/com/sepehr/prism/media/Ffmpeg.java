@@ -290,17 +290,21 @@ public final class Ffmpeg {
         public int width, height;
         public String videoCodec = "", audioCodec = "", pixFmt = "";
         public boolean hasAudio, hasCover;
+        private static final Set<String> IMAGE_EXTS = new HashSet<>(Arrays.asList(
+                "jpg","jpeg","png","webp","gif","bmp","avif","heic","tif","tiff"));
+        private static final Set<String> AUDIO_EXTS = new HashSet<>(Arrays.asList(
+                "mp3","m4a","wav","flac","ogg","oga","opus","aac","wma","aiff"));
+        private static final Set<String> VIDEO_EXTS = new HashSet<>(Arrays.asList(
+                "mp4","mkv","webm","mov","avi","ts","m4v","wmv","flv","3gp","mpg","mpeg"));
+
         public static MediaInfo byName(String path, long size) {
             MediaInfo m = new MediaInfo();
             m.path = path; m.size = size;
             int dot = path.lastIndexOf('.');
             m.ext = dot > 0 ? path.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
-            if (Arrays.asList("jpg","jpeg","png","webp","gif","bmp","avif","heic","tif","tiff")
-                    .contains(m.ext)) m.kind = "image";
-            else if (Arrays.asList("mp3","m4a","wav","flac","ogg","oga","opus","aac","wma","aiff")
-                    .contains(m.ext)) { m.kind = "audio"; m.hasAudio = true; }
-            else if (Arrays.asList("mp4","mkv","webm","mov","avi","ts","m4v","wmv","flv","3gp","mpg","mpeg")
-                    .contains(m.ext)) { m.kind = "video"; m.hasAudio = true; }
+            if (IMAGE_EXTS.contains(m.ext)) m.kind = "image";
+            else if (AUDIO_EXTS.contains(m.ext)) { m.kind = "audio"; m.hasAudio = true; }
+            else if (VIDEO_EXTS.contains(m.ext)) { m.kind = "video"; m.hasAudio = true; }
             return m;
         }
     }

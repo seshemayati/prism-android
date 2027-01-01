@@ -128,14 +128,19 @@ public final class DownloadEngine implements Runner {
             for (Map.Entry<String, String> h : headers.entrySet())
                 c.setRequestProperty(h.getKey(), h.getValue());
             Response r = new Response();
-            r.code = c.getResponseCode();
-            for (Map.Entry<String, List<String>> h : c.getHeaderFields().entrySet())
-                if (h.getKey() != null && !h.getValue().isEmpty())
-                    r.headers.put(h.getKey(), h.getValue().get(0));
-            r.body = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
-            if (r.body == null) r.body = new ByteArrayInputStream(new byte[0]);
-            r.onClose = c::disconnect;
-            return r;
+            try {
+                r.code = c.getResponseCode();
+                for (Map.Entry<String, List<String>> h : c.getHeaderFields().entrySet())
+                    if (h.getKey() != null && !h.getValue().isEmpty())
+                        r.headers.put(h.getKey(), h.getValue().get(0));
+                r.body = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
+                if (r.body == null) r.body = new ByteArrayInputStream(new byte[0]);
+                r.onClose = c::disconnect;
+                return r;
+            } catch (IOException | RuntimeException e) {
+                try { c.disconnect(); } catch (Exception ignored) {}
+                throw e;
+            }
         }
     }
 
@@ -155,7 +160,6 @@ public final class DownloadEngine implements Runner {
     private volatile int activeWorkers;
     private volatile long speedBps;
     private Thread coordinator;
-    private final List<Thread> workers = Collections.synchronizedList(new ArrayList<>());
     private volatile String failure;
     // Mirrors (upstream model.rs mirrors): validated URLs workers rotate
     // through round-robin; a failing mirror is benched for 60 s.
@@ -193,8 +197,8 @@ public final class DownloadEngine implements Runner {
     }
 
     @Override public void setSpeedLimit(long bps) { ownLimiter.setRate(bps); }
-    public List<Segment> segmentsSnapshot() {
-        List<Segment> copy = new ArrayList<>();
+    public synchronized List<Segment> segmentsSnapshot() {
+        List<Segment> copy = new ArrayList<>(segments.size());
         for (Segment s : segments) copy.add(new Segment(s.start, s.pos, s.end));
         return copy;
     }
@@ -202,9 +206,10 @@ public final class DownloadEngine implements Runner {
     @Override public long speedBps() { return speedBps; }
     @Override public int activeConnections() { return activeWorkers; }
     public ProbeInfo probeInfo() { return probe; }
-    @Override public boolean isRunning() { return coordinator != null && coordinator.isAlive(); }
+    @Override public synchronized boolean isRunning() { return coordinator != null && coordinator.isAlive(); }
 
-    @Override public void start() {
+    @Override public synchronized void start() {
+        if (coordinator != null && coordinator.isAlive()) return;
         coordinator = new Thread(this::run, "prism-engine");
         coordinator.setDaemon(true);
         coordinator.start();
@@ -271,15 +276,16 @@ public final class DownloadEngine implements Runner {
         String current = url;
         String authHeader = null;      // challenge-response Authorization
         boolean authTried = false;
-        String firstHost = hostOf(url);
+        String firstHost = hostOf(req.url != null && !req.url.isEmpty() ? req.url : url);
         for (int i = 0; i <= 12; i++) {
             Map<String, String> h = baseHeaders();
             // Credentials stay on the host they were meant for: a redirect
             // to another host (Hugging Face -> its download CDN) goes
-            // without Authorization/Cookie (Phase 5 hardening).
+            // without Authorization/Cookie (Phase 5 hardening). Also applies
+            // when workers/resumes fetch directly from a redirected finalUrl.
             if (firstHost != null && !firstHost.equalsIgnoreCase(hostOf(current))) {
-                h.remove("Authorization");
-                h.remove("Cookie");
+                h.keySet().removeIf(k -> k != null
+                        && (k.equalsIgnoreCase("Authorization") || k.equalsIgnoreCase("Cookie")));
                 authHeader = null;
             }
             if (authHeader != null) h.put("Authorization", authHeader);
@@ -402,7 +408,10 @@ public final class DownloadEngine implements Runner {
                 throw new EngineException("HTTP " + code, code < 500);
             }
             return p;
-        } finally { r.close(); }
+        } finally {
+            finalUrlHolder.remove();
+            r.close();
+        }
     }
 
     /** Probes each mirror; keeps those with the same size (and ETag when
@@ -411,14 +420,15 @@ public final class DownloadEngine implements Runner {
     private void validateMirrors() {
         mirrorUrls.clear();
         if (req.mirrors == null) return;
+        String pEtag = validator(probe.etag);
         for (String m : req.mirrors) {
             if (m == null || m.trim().isEmpty() || m.equals(req.url)) continue;
             try {
                 DownloadEngine probeEngine = new DownloadEngine(copyRequestFor(m), null, null);
                 ProbeInfo mp = probeEngine.probeOnly();
                 boolean sizeOk = probe.totalSize <= 0 || mp.totalSize == probe.totalSize;
-                boolean etagOk = probe.etag == null || mp.etag == null
-                        || probe.etag.equals(mp.etag);
+                String mEtag = validator(mp.etag);
+                boolean etagOk = pEtag == null || mEtag == null || pEtag.equals(mEtag);
                 if (sizeOk && etagOk && mp.resumable == probe.resumable)
                     mirrorUrls.add(mp.finalUrl != null ? mp.finalUrl : m.trim());
             } catch (Exception ignored) {
@@ -534,6 +544,7 @@ public final class DownloadEngine implements Runner {
             if (paused.get() || cancelled.get()) { checkpointQuiet(); listener.onPaused(state()); }
             else listener.onFailed(String.valueOf(e.getMessage()), false);
         } finally {
+            finalUrlHolder.remove();
             try { sink.close(); } catch (Exception ignored) {}
         }
     }
@@ -643,7 +654,7 @@ public final class DownloadEngine implements Runner {
                     }
                 } finally { alive.decrementAndGet(); }
             }, "prism-worker-" + i);
-            t.setDaemon(true); pool.add(t); workers.add(t); t.start();
+            t.setDaemon(true); pool.add(t); t.start();
         }
         while (true) {
             boolean anyAlive = false;
@@ -674,6 +685,7 @@ public final class DownloadEngine implements Runner {
     /** Fetches one segment with retries/backoff. False = stop this worker. */
     private boolean fetchSegment(Segment seg) {
         int failures = 0;
+        byte[] buf = new byte[CHUNK];
         while (!seg.done() && !paused.get() && !cancelled.get() && failure == null) {
             long before = seg.pos;
             String usedUrl = null;
@@ -683,9 +695,14 @@ public final class DownloadEngine implements Runner {
                 Response c = openFollowing(usedUrl, "bytes=" + seg.pos + "-" + (seg.end - 1), null);
                 int code = c.code;
                 if (code == 429 || code == 503 || code == 403) {
-                    // Server refuses extra connections: learn the host limit.
                     c.close();
-                    learnHostLimit();
+                    if (code != 403 || activeWorkers > 1) {
+                        learnHostLimit();
+                    }
+                    if (code == 403 && activeWorkers <= 1) {
+                        failure = "HTTP 403"; failureFatal = true;
+                        return false;
+                    }
                     throw new IOException("HTTP " + code);
                 }
                 if (code == 404 || code == 410 || code == 401) {
@@ -693,10 +710,25 @@ public final class DownloadEngine implements Runner {
                     failure = "HTTP " + code; failureFatal = true;
                     return false;
                 }
-                if (code == 416) { c.close(); downloaded.addAndGet(seg.remaining()); seg.pos = seg.end; return true; }
+                if (code == 416) {
+                    String cr = c.header("Content-Range");
+                    c.close();
+                    if (seg.remaining() <= 0) return true;
+                    if (cr != null && cr.contains("/")) {
+                        String totalStr = cr.substring(cr.indexOf('/') + 1).trim();
+                        long serverTotal = parseLongSafe(totalStr, -1);
+                        if (serverTotal >= 0 && serverTotal != probe.totalSize) {
+                            failure = "File changed on server (size differs)";
+                            failureFatal = true;
+                            return false;
+                        }
+                    }
+                    failure = "HTTP 416 (range not satisfiable)";
+                    failureFatal = true;
+                    return false;
+                }
                 if (code != 206) { c.close(); throw new IOException("HTTP " + code + " (range not honoured)"); }
-                try (InputStream in = new BufferedInputStream(c.body, CHUNK)) {
-                    byte[] buf = new byte[CHUNK];
+                try (InputStream in = c.body) {
                     while (!seg.done() && !paused.get() && !cancelled.get()) {
                         int want = (int) Math.min(buf.length, seg.remaining());
                         if (want <= 0) break; // tail stolen while reading
@@ -712,10 +744,14 @@ public final class DownloadEngine implements Runner {
                         seg.pos += n;
                         downloaded.addAndGet(n);
                     }
-                } finally { c.close(); }
+                } finally {
+                    finalUrlHolder.remove();
+                    c.close();
+                }
                 if (seg.done() || paused.get() || cancelled.get()) return true;
                 throw new IOException("Connection closed early");
             } catch (IOException e) {
+                finalUrlHolder.remove();
                 if (paused.get() || cancelled.get()) return false;
                 String msg = String.valueOf(e.getMessage());
                 if (msg.contains("No space") || msg.contains("ENOSPC")) {
@@ -741,7 +777,7 @@ public final class DownloadEngine implements Runner {
     private void learnHostLimit() {
         try {
             String host = new URL(req.url).getHost();
-            int current = Math.max(1, activeWorkers);
+            int current = Math.max(1, activeWorkers - 1);
             HOST_LIMITS.merge(host, current, Math::min);
         } catch (Exception ignored) {}
     }
@@ -780,6 +816,7 @@ public final class DownloadEngine implements Runner {
     /** No range support: single connection, restarts from zero (upstream). */
     private void runSingle() throws IOException, InterruptedException {
         int failures = 0;
+        byte[] buf = new byte[CHUNK];
         while (!paused.get() && !cancelled.get() && failure == null) {
             String usedUrl = null;
             try {
@@ -791,10 +828,10 @@ public final class DownloadEngine implements Runner {
                 downloaded.set(0);
                 long pos = 0;
                 long lastTime = System.nanoTime(); long lastBytes = 0;
-                try (InputStream in = new BufferedInputStream(c.body, CHUNK)) {
-                    byte[] buf = new byte[CHUNK];
+                try (InputStream in = c.body) {
                     int n;
-                    while ((n = in.read(buf)) > 0 && !paused.get() && !cancelled.get()) {
+                    while ((n = in.read(buf)) >= 0 && !paused.get() && !cancelled.get()) {
+                        if (n == 0) continue;
                         if (!throttle(n)) break; // paused mid-throttle
                         sink.writeAt(pos, buf, 0, n);
                         pos += n; downloaded.set(pos);
@@ -806,17 +843,30 @@ public final class DownloadEngine implements Runner {
                             listener.onProgress(pos, probe.totalSize, speedBps, 1);
                         }
                     }
-                } finally { c.close(); }
-                if (paused.get() || cancelled.get()) return;
+                } finally {
+                    finalUrlHolder.remove();
+                    c.close();
+                }
+                if (paused.get() || cancelled.get()) { speedBps = 0; return; }
                 if (probe.totalSize > 0 && pos < probe.totalSize) throw new IOException("Connection closed early");
                 segments.get(0).end = pos;
+                speedBps = 0;
                 return;
             } catch (IOException e) {
-                if (paused.get() || cancelled.get()) return;
+                finalUrlHolder.remove();
+                if (paused.get() || cancelled.get()) { speedBps = 0; return; }
+                String msg = String.valueOf(e.getMessage());
+                if (msg.contains("No space") || msg.contains("ENOSPC")) {
+                    failure = "Not enough free space on this device.";
+                    failureFatal = true;
+                    speedBps = 0;
+                    return;
+                }
                 benchMirror(usedUrl);
-                if (++failures > req.maxRetries) { failure = String.valueOf(e.getMessage()); return; }
-                if (!sleepUnlessPaused(Math.min(30_000, 500L << Math.min(failures, 6)))) return;
+                if (++failures > req.maxRetries) { failure = String.valueOf(e.getMessage()); speedBps = 0; return; }
+                if (!sleepUnlessPaused(Math.min(30_000, 500L << Math.min(failures, 6)))) { speedBps = 0; return; }
             }
         }
+        speedBps = 0;
     }
 }

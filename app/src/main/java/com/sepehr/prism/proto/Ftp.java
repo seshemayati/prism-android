@@ -95,7 +95,7 @@ public final class Ftp {
         @Override public Channel connect(String host, int port) throws IOException {
             Socket socket;
             if (proxy != null && proxy.isExplicit()
-                    && proxy.mode.equals("socks5")) {
+                    && "socks5".equals(proxy.mode)) {
                 socket = new Socket(new Proxy(Proxy.Type.SOCKS,
                         new InetSocketAddress(proxy.host, proxy.port)));
             } else if (proxy != null && proxy.isExplicit()) {
@@ -104,8 +104,13 @@ public final class Ftp {
             } else {
                 socket = new Socket();
             }
-            socket.connect(new InetSocketAddress(host, port), 15_000);
-            socket.setSoTimeout(30_000);
+            try {
+                socket.connect(new InetSocketAddress(host, port), 15_000);
+                socket.setSoTimeout(30_000);
+            } catch (IOException | RuntimeException e) {
+                try { socket.close(); } catch (Exception ignored) {}
+                throw e;
+            }
             return new SocketChannel(socket);
         }
     }
@@ -153,36 +158,42 @@ public final class Ftp {
                 throws IOException {
             this.url = u;
             control = factory.connect(u.host, u.port);
-            if (u.implicitTls) {
-                control.startTls(u.host, u.port);
-                tlsActive = true;
-            }
-            openStreams();
-            Reply greeting = readReply();
-            if (greeting.code != 220)
-                throw new IOException("FTP server refused: " + greeting.text);
-            if (u.tls && !u.implicitTls) {
-                Reply auth = command("AUTH TLS");
-                if (!auth.ok())
-                    throw new IOException("server does not support AUTH TLS: "
-                            + auth.text);
-                control.startTls(u.host, u.port);
-                tlsActive = true;
+            try {
+                if (u.implicitTls) {
+                    control.startTls(u.host, u.port);
+                    tlsActive = true;
+                }
                 openStreams();
-                command("PBSZ 0");
-                Reply prot = command("PROT P");
-                if (!prot.ok())
-                    throw new IOException("PROT P refused: " + prot.text);
+                Reply greeting = readReply();
+                if (greeting.code != 220)
+                    throw new IOException("FTP server refused: " + greeting.text);
+                if (u.tls && !u.implicitTls) {
+                    Reply auth = command("AUTH TLS");
+                    if (!auth.ok())
+                        throw new IOException("server does not support AUTH TLS: "
+                                + auth.text);
+                    control.startTls(u.host, u.port);
+                    tlsActive = true;
+                    openStreams();
+                    command("PBSZ 0");
+                    Reply prot = command("PROT P");
+                    if (!prot.ok())
+                        throw new IOException("PROT P refused: " + prot.text);
+                }
+                String user = username != null && !username.isEmpty() ? username
+                        : (!u.username.isEmpty() ? u.username : "anonymous");
+                String pass = password != null && !password.isEmpty() ? password
+                        : (!u.password.isEmpty() ? u.password : "prism@localhost");
+                Reply r = command("USER " + user);
+                if (r.code == 331) r = command("PASS " + pass);
+                if (!r.ok())
+                    throw new IOException("FTP login failed: " + r.text);
+                command("TYPE I");
+            } catch (IOException | RuntimeException e) {
+                close();
+                control = null;
+                throw e;
             }
-            String user = username != null && !username.isEmpty() ? username
-                    : (!u.username.isEmpty() ? u.username : "anonymous");
-            String pass = password != null && !password.isEmpty() ? password
-                    : (!u.password.isEmpty() ? u.password : "prism@localhost");
-            Reply r = command("USER " + user);
-            if (r.code == 331) r = command("PASS " + pass);
-            if (!r.ok())
-                throw new IOException("FTP login failed: " + r.text);
-            command("TYPE I");
         }
 
         private void openStreams() throws IOException {
@@ -201,7 +212,10 @@ public final class Ftp {
                 if (line == null) throw new IOException("FTP server closed the connection");
                 if (text.length() > 0) text.append('\n');
                 text.append(line);
-                if (line.length() >= 3 && Character.isDigit(line.charAt(0))) {
+                if (line.length() >= 3
+                        && Character.isDigit(line.charAt(0))
+                        && Character.isDigit(line.charAt(1))
+                        && Character.isDigit(line.charAt(2))) {
                     int code = Integer.parseInt(line.substring(0, 3));
                     if (reply.code == 0) reply.code = code;
                     if (line.length() == 3 || line.charAt(3) == ' ') {
@@ -217,7 +231,8 @@ public final class Ftp {
         }
 
         public Reply command(String cmd) throws IOException {
-            writer.write(cmd);
+            // Strip CR/LF so credentials/paths cannot inject extra commands.
+            writer.write(cmd.replace("\r", "").replace("\n", ""));
             writer.write("\r\n");
             writer.flush();
             return readReply();
@@ -266,7 +281,12 @@ public final class Ftp {
 
         private Channel dataChannel(String host, int port) throws IOException {
             Channel data = factory.connect(host, port);
-            if (tlsActive) data.startTls(url.host, port);
+            try {
+                if (tlsActive) data.startTls(url.host, port);
+            } catch (IOException | RuntimeException e) {
+                data.close();
+                throw e;
+            }
             return data;
         }
 
@@ -300,6 +320,7 @@ public final class Ftp {
                             : (int) Math.min(buf.length, length - written);
                     int n = in.read(buf, 0, want);
                     if (n < 0) break;
+                    if (n == 0) continue;
                     if (throttle != null && !throttle.acquire(n))
                         throw new InterruptedIOException("paused");
                     sink.writeAt(sinkOffset + written, buf, 0, n);
@@ -505,6 +526,8 @@ public final class Ftp {
                     client.connect(u, username, password);
                     final Segment seg = segments.get(0);
                     final long base = have;
+                    final long[] lastCk = {System.currentTimeMillis()};
+                    final long[] lastPr = {0};
                     long written = client.retr(u.path, have, -1, sink, have,
                             new Throttle() {
                                 @Override public boolean acquire(int bytes) {
@@ -513,11 +536,18 @@ public final class Ftp {
                                 @Override public void progress(long w) {
                                     seg.pos = base + w;
                                     downloadedBytes.set(base + w);
-                                    checkpoint();
-                                    Runner.this.progress();
+                                    long now = System.currentTimeMillis();
+                                    if (now - lastCk[0] >= 2000) {
+                                        lastCk[0] = now;
+                                        checkpoint();
+                                    }
+                                    if (now - lastPr[0] >= 250) {
+                                        lastPr[0] = now;
+                                        Runner.this.progress();
+                                    }
                                 }
                             },
-() -> stopRequested());
+                            () -> stopRequested());
                     seg.pos = base + written;
                     seg.end = seg.pos;
                     totalBytes = seg.pos;
@@ -575,6 +605,12 @@ public final class Ftp {
             finish();
         }
 
+        private final java.util.concurrent.atomic.AtomicLong lastCheckpointAt =
+                new java.util.concurrent.atomic.AtomicLong(
+                        System.currentTimeMillis());
+        private final java.util.concurrent.atomic.AtomicLong lastProgressAt =
+                new java.util.concurrent.atomic.AtomicLong(0);
+
         private void downloadSegment(FtpUrl u, final Segment seg) throws Exception {
             Client client = new Client(factory);
             try {
@@ -596,11 +632,18 @@ public final class Ftp {
                                         total += s.downloaded();
                                 }
                                 downloadedBytes.set(total);
-                                checkpoint();
-                                Runner.this.progress();
+                                long now = System.currentTimeMillis();
+                                long lc = lastCheckpointAt.get();
+                                if (now - lc >= 2000
+                                        && lastCheckpointAt.compareAndSet(lc, now))
+                                    checkpoint();
+                                long lp = lastProgressAt.get();
+                                if (now - lp >= 250
+                                        && lastProgressAt.compareAndSet(lp, now))
+                                    Runner.this.progress();
                             }
                         },
-() -> stopRequested());
+                        () -> stopRequested());
                 seg.pos = base + written;
                 if (written < length && !stopRequested())
                     throw new IOException("FTP segment ended early: " + written

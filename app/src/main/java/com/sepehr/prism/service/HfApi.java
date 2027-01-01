@@ -80,7 +80,7 @@ public final class HfApi {
         DownloadEngine.HttpTransport transport =
                 new DownloadEngine.HttpTransport(proxy);
         Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("User-Agent", "Prism/1.0.0 (Android)");
+        headers.put("User-Agent", "Prism/1.1.2 (Android)");
         headers.put("Accept", "application/json");
         headers.put("Accept-Encoding", "identity");
         String token = withToken ? HuggingFace.cleanToken(
@@ -110,7 +110,8 @@ public final class HfApi {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[64 * 1024];
         int n;
-        while ((n = in.read(buf)) > 0) {
+        while ((n = in.read(buf)) >= 0) {
+            if (n == 0) continue;
             if (out.size() + n > cap)
                 throw new IOException("response too large");
             out.write(buf, 0, n);

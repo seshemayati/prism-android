@@ -43,6 +43,12 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
     private EditText shrinkCustomIn, trimStartIn, trimEndIn;
     private final List<Map<String, Object>> zipInputs = new ArrayList<>();
     private TextView zipListView;
+    private final android.os.Handler refreshHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean refreshScheduled;
+    private final Runnable refreshRunnable = () -> {
+        refreshScheduled = false;
+        if (!isFinishing() && !isDestroyed()) refreshJobs();
+    };
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -58,6 +64,7 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
     }
 
     @Override protected void onDestroy() {
+        refreshHandler.removeCallbacksAndMessages(null);
         manager.removeObserver(this);
         super.onDestroy();
     }
@@ -232,8 +239,10 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
         List<Uri> out = new ArrayList<>();
         if (data == null) return out;
         if (data.getClipData() != null) {
-            for (int i = 0; i < data.getClipData().getItemCount(); i++)
-                out.add(data.getClipData().getItemAt(i).getUri());
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                Uri u = data.getClipData().getItemAt(i).getUri();
+                if (u != null) out.add(u);
+            }
         } else if (data.getData() != null) {
             out.add(data.getData());
         }
@@ -312,8 +321,9 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
             Map<String, Object> state = new LinkedHashMap<>();
             switch (request) {
                 case REQ_CONVERT: {
-                    Ffmpeg.Target target = Ffmpeg.Target.values()[
-                            convertTargetSp.getSelectedItemPosition()];
+                    Ffmpeg.Target[] values = Ffmpeg.Target.values();
+                    int tPos = convertTargetSp.getSelectedItemPosition();
+                    Ffmpeg.Target target = values[tPos >= 0 && tPos < values.length ? tPos : 0];
                     state.put("target", target.name());
                     state.put("high", highQualitySw.isChecked());
                     mediaItem("convert", uri, name,
@@ -331,7 +341,7 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
                     break;
                 case REQ_SHRINK: {
                     long[] sizes = {10, 25, 50, 100, 200};
-                    int idx = shrinkSizeSp.getSelectedItemPosition();
+                    int idx = Math.max(0, shrinkSizeSp.getSelectedItemPosition());
                     long mb = idx < sizes.length ? sizes[idx]
                             : parseLong(shrinkCustomIn.getText().toString(), 25);
                     state.put("targetBytes", mb * 1024L * 1024L);
@@ -419,7 +429,14 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
                     th.textTertiary, false), Ui.matchWrap());
     }
 
-    @Override public void onChanged() { runOnUiThread(this::refreshJobs); }
+    private void scheduleRefresh() {
+        if (!refreshScheduled) {
+            refreshScheduled = true;
+            refreshHandler.postDelayed(refreshRunnable, 300);
+        }
+    }
+
+    @Override public void onChanged() { scheduleRefresh(); }
     @Override public void onCompleted(DownloadItem item) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
@@ -431,9 +448,7 @@ public final class ToolsActivity extends Activity implements Manager.Observer {
             }
         });
     }
-    @Override public void onFailed(DownloadItem item) {
-        runOnUiThread(this::refreshJobs);
-    }
+    @Override public void onFailed(DownloadItem item) { scheduleRefresh(); }
 
     private void openItem(DownloadItem d) {
         if (d.targetUri == null || d.targetUri.isEmpty()) return;

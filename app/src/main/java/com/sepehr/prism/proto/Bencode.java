@@ -45,12 +45,16 @@ public final class Bencode {
         return v;
     }
 
+    private static final int MAX_DEPTH = 64;
+
     private static final class Parser {
         final byte[] data;
         int pos;
+        int depth;
         Parser(byte[] data) { this.data = data; }
 
         Object parseValue(boolean top, Decoded out) throws IOException {
+            if (depth > MAX_DEPTH) throw new IOException("bencode nesting too deep");
             if (pos >= data.length) throw new IOException("unexpected end of bencode");
             byte c = data[pos];
             if (c == 'i') {
@@ -70,30 +74,40 @@ public final class Bencode {
             }
             if (c == 'l') {
                 pos++;
-                List<Object> list = new ArrayList<>();
-                while (pos < data.length && data[pos] != 'e')
-                    list.add(parseValue(false, null));
-                if (pos >= data.length) throw new IOException("unterminated list");
-                pos++;
-                return list;
+                depth++;
+                try {
+                    List<Object> list = new ArrayList<>();
+                    while (pos < data.length && data[pos] != 'e')
+                        list.add(parseValue(false, null));
+                    if (pos >= data.length) throw new IOException("unterminated list");
+                    pos++;
+                    return list;
+                } finally {
+                    depth--;
+                }
             }
             if (c == 'd') {
                 pos++;
-                Map<String, Object> map = new LinkedHashMap<>();
-                while (pos < data.length && data[pos] != 'e') {
-                    Object k = parseValue(false, null);
-                    if (!(k instanceof byte[]))
-                        throw new IOException("dictionary key is not a string");
-                    String key = new String((byte[]) k, StandardCharsets.ISO_8859_1);
-                    int valueStart = pos;
-                    Object v = parseValue(false, null);
-                    if (top && out != null && key.equals("info"))
-                        out.infoRaw = Arrays.copyOfRange(data, valueStart, pos);
-                    map.put(key, v);
+                depth++;
+                try {
+                    Map<String, Object> map = new LinkedHashMap<>();
+                    while (pos < data.length && data[pos] != 'e') {
+                        Object k = parseValue(false, null);
+                        if (!(k instanceof byte[]))
+                            throw new IOException("dictionary key is not a string");
+                        String key = new String((byte[]) k, StandardCharsets.ISO_8859_1);
+                        int valueStart = pos;
+                        Object v = parseValue(false, null);
+                        if (top && out != null && key.equals("info"))
+                            out.infoRaw = Arrays.copyOfRange(data, valueStart, pos);
+                        map.put(key, v);
+                    }
+                    if (pos >= data.length) throw new IOException("unterminated dictionary");
+                    pos++;
+                    return map;
+                } finally {
+                    depth--;
                 }
-                if (pos >= data.length) throw new IOException("unterminated dictionary");
-                pos++;
-                return map;
             }
             if (c >= '0' && c <= '9') {
                 int colon = indexOf((byte) ':', pos);
@@ -105,11 +119,12 @@ public final class Bencode {
                 catch (NumberFormatException e) {
                     throw new IOException("invalid string length: " + lenStr);
                 }
-                if (len < 0 || colon + 1 + len > data.length)
+                int start = colon + 1;
+                if (len < 0 || len > data.length - start)
                     throw new IOException("string length out of range: " + len);
-                byte[] out2 = Arrays.copyOfRange(data, colon + 1,
-                        (int) (colon + 1 + len));
-                pos = (int) (colon + 1 + len);
+                int end = start + (int) len;
+                byte[] out2 = Arrays.copyOfRange(data, start, end);
+                pos = end;
                 return out2;
             }
             throw new IOException("invalid bencode byte: " + (char) c);

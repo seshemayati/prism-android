@@ -47,10 +47,11 @@ public final class SchedulerActivity extends Activity {
         top.addView(Ui.screenTitle(this, th, i18n.t("Scheduler")), Ui.weight(1));
         root.addView(top, Ui.matchWrap());
 
-        if (manager.db().queues().isEmpty())
+        List<DownloadQueue> queues = manager.db().queues();
+        if (queues.isEmpty())
             root.addView(Ui.text(this, th, i18n.t("No queues yet."),
                     Theme.TEXT_MD, th.textSecondary, false), Ui.matchWrap());
-        for (DownloadQueue q : manager.db().queues()) root.addView(queueCard(q), Ui.matchWrap());
+        for (DownloadQueue q : queues) root.addView(queueCard(q), Ui.matchWrap());
 
         scroll.addView(root);
         Ui.applyInsets(scroll);
@@ -192,8 +193,8 @@ public final class SchedulerActivity extends Activity {
             s2.days = days.size() == 7 ? new ArrayList<>() : days;
             s2.onceDate = onceSw.isChecked() ? onceDate[0] : null;
             s2.retryFailed = retry.isChecked();
-            s2.onComplete = new String[]{"none", "notify", "stopQueue"}
-                    [onComplete.getSelectedItemPosition()];
+            int ocPos = Math.max(0, Math.min(2, onComplete.getSelectedItemPosition()));
+            s2.onComplete = new String[]{"none", "notify", "stopQueue"}[ocPos];
             manager.db().updateQueue(fresh);
             Scheduler.reschedule(this, fresh);
             Toast.makeText(this, i18n.t("{name} saved", "name", fresh.name),

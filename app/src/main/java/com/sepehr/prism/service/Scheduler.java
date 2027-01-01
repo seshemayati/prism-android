@@ -52,7 +52,7 @@ public final class Scheduler {
         i.setAction(ACTION_FIRE);
         i.putExtra("queueId", queueId);
         i.putExtra("start", start);
-        return PendingIntent.getBroadcast(ctx, (int) (queueId * 2 + (start ? 1 : 0)), i,
+        return PendingIntent.getBroadcast(ctx, (int) ((queueId * 2 + (start ? 1 : 0)) & 0x7fffffff), i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
@@ -75,8 +75,7 @@ public final class Scheduler {
             queue.schedule.enabled = false;
             manager.db().updateQueue(queue);
         }
-        for (DownloadQueue q : manager.db().queues())
-            if (q.id == queueId) reschedule(ctx, q);
+        reschedule(ctx, queue);
     }
 
     /** Boot receiver (exported in manifest; system broadcasts only). */
@@ -86,27 +85,49 @@ public final class Scheduler {
             String action = intent.getAction();
             if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                     || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
-                Manager.get(ctx).recover();
-                rescheduleAll(ctx);
-                // Catch-up: a start moment missed by <30 min while off
-                // fires now (upstream CATCH_UP).
-                long now = System.currentTimeMillis();
-                for (DownloadQueue q : Manager.get(ctx).db().queues()) {
-                    boolean[] due = q.schedule.due(now - Schedule.CATCH_UP_MS, now);
-                    if (due[0] || q.schedule.shouldBeRunning(now))
-                        fire(ctx, q.id, true);
-                    else if (due[1]) fire(ctx, q.id, false);
-                }
+                final Context app = ctx.getApplicationContext();
+                final PendingResult pending = goAsync();
+                Thread t = new Thread(() -> {
+                    try {
+                        Manager manager = Manager.get(app);
+                        manager.recover();
+                        java.util.List<DownloadQueue> queues = manager.db().queues();
+                        for (DownloadQueue q : queues) reschedule(app, q);
+                        // Catch-up: a start moment missed by <30 min while off
+                        // fires now (upstream CATCH_UP).
+                        long now = System.currentTimeMillis();
+                        for (DownloadQueue q : queues) {
+                            boolean[] due = q.schedule.due(now - Schedule.CATCH_UP_MS, now);
+                            if (due[0] || q.schedule.shouldBeRunning(now))
+                                fire(app, q.id, true);
+                            else if (due[1]) fire(app, q.id, false);
+                        }
+                    } finally {
+                        pending.finish();
+                    }
+                }, "prism-boot");
+                t.setDaemon(true);
+                t.start();
             }
         }
     }
 
-    /** Alarm receiver (not exported: other apps cannot fire queues). */
+    /** Alarm receiver (not exported: other apps cannot fire queues).
+     *  fire() does DB work (queues, start/stop, reschedule), so it runs
+     *  off the main thread via goAsync like the boot receiver. */
     public static final class ScheduleReceiver extends BroadcastReceiver {
         @Override public void onReceive(Context ctx, Intent intent) {
-            if (intent != null && ACTION_FIRE.equals(intent.getAction()))
-                fire(ctx, intent.getLongExtra("queueId", -1),
-                        intent.getBooleanExtra("start", true));
+            if (intent == null || !ACTION_FIRE.equals(intent.getAction())) return;
+            final Context app = ctx.getApplicationContext();
+            final long queueId = intent.getLongExtra("queueId", -1);
+            final boolean start = intent.getBooleanExtra("start", true);
+            final PendingResult pending = goAsync();
+            Thread t = new Thread(() -> {
+                try { fire(app, queueId, start); }
+                finally { pending.finish(); }
+            }, "prism-schedule");
+            t.setDaemon(true);
+            t.start();
         }
     }
 }

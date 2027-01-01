@@ -77,6 +77,10 @@ public final class TorrentEngine extends Proto.BaseRunner {
     private volatile boolean completeReportedLocal;
     private long nextAnnounceAt, nextDhtAt, nextUnchokeAt, nextPexAt;
     private int announceIntervalSec = 1800;
+    private static final long MAX_METADATA_BYTES = 16L * 1024L * 1024L;
+    private static final Random RNG = new Random();
+    private volatile long lastVerifyCheckpointAt;
+    private volatile long lastVerifyProgressAt;
     private boolean announcedStarted;
 
     private static byte[] makePeerId() {
@@ -182,7 +186,8 @@ public final class TorrentEngine extends Proto.BaseRunner {
     public synchronized byte[] haveBitfield() { return have.clone(); }
 
     public long fileDownloaded(int fileIndex) {
-        if (meta == null || picker == null) return 0;
+        if (meta == null || picker == null || fileIndex < 0
+                || fileIndex >= meta.files.size()) return 0;
         Torrent.FileEntry file = meta.files.get(fileIndex);
         long total = 0;
         synchronized (this) {
@@ -281,9 +286,15 @@ public final class TorrentEngine extends Proto.BaseRunner {
         }
 
         private Torrent.FileEntry fileAt(long offset) {
-            for (Torrent.FileEntry entry : meta.files)
-                if (offset >= entry.offset && offset < entry.offset + entry.length)
-                    return entry;
+            // meta.files are in concatenated-stream order (offsets ascend).
+            int lo = 0, hi = meta.files.size() - 1;
+            while (lo <= hi) {
+                int mid = (lo + hi) >>> 1;
+                Torrent.FileEntry entry = meta.files.get(mid);
+                if (offset < entry.offset) hi = mid - 1;
+                else if (offset >= entry.offset + entry.length) lo = mid + 1;
+                else return entry;
+            }
             return null;
         }
 
@@ -575,14 +586,19 @@ public final class TorrentEngine extends Proto.BaseRunner {
     private Socket openPeerSocket(String host, int port) throws IOException {
         Socket socket;
         if (config.proxy != null && config.proxy.isExplicit()
-                && config.proxy.mode.equals("socks5")) {
+                && "socks5".equals(config.proxy.mode)) {
             socket = new Socket(new Proxy(Proxy.Type.SOCKS,
                     new InetSocketAddress(config.proxy.host, config.proxy.port)));
         } else {
             socket = new Socket();
         }
-        socket.connect(new InetSocketAddress(host, port), 10_000);
-        socket.setSoTimeout(120_000);
+        try {
+            socket.connect(new InetSocketAddress(host, port), 10_000);
+            socket.setSoTimeout(120_000);
+        } catch (IOException | RuntimeException e) {
+            try { socket.close(); } catch (Exception ignored) {}
+            throw e;
+        }
         return socket;
     }
 
@@ -591,13 +607,16 @@ public final class TorrentEngine extends Proto.BaseRunner {
         int port;
         try {
             int colon = address.lastIndexOf(':');
+            if (colon <= 0 || colon + 1 >= address.length()) return;
             host = address.substring(0, colon).replace("[", "").replace("]", "");
             port = Integer.parseInt(address.substring(colon + 1));
+            if (port <= 0 || port > 65535) return;
         } catch (Exception e) {
             return;
         }
+        Socket socket = null;
         try {
-            Socket socket = openPeerSocket(host, port);
+            socket = openPeerSocket(host, port);
             PeerWire.Session session = new PeerWire.Session(
                     socket.getInputStream(), socket.getOutputStream());
             session.sendHandshake(infoHash(), peerId);
@@ -614,6 +633,8 @@ public final class TorrentEngine extends Proto.BaseRunner {
             }
             peer.start();
         } catch (Exception ignored) {
+            if (socket != null)
+                try { socket.close(); } catch (Exception ignored2) {}
             knownPeers.remove(address); // may be rediscovered later
         }
     }
@@ -650,7 +671,7 @@ public final class TorrentEngine extends Proto.BaseRunner {
         Peer optimistic = null;
         if (interested.size() > regular) {
             List<Peer> rest = interested.subList(regular, interested.size());
-            optimistic = rest.get(new Random().nextInt(rest.size()));
+            optimistic = rest.get(RNG.nextInt(rest.size()));
         }
         for (int i = 0; i < interested.size(); i++) {
             Peer peer = interested.get(i);
@@ -679,9 +700,13 @@ public final class TorrentEngine extends Proto.BaseRunner {
         List<byte[]> compact = new ArrayList<>();
         for (Peer peer : peers.values()) {
             int colon = peer.address.lastIndexOf(':');
-            byte[] entry = PeerWire.compactPeer(
-                    peer.address.substring(0, colon),
-                    Integer.parseInt(peer.address.substring(colon + 1)));
+            if (colon <= 0 || colon + 1 >= peer.address.length()) continue;
+            byte[] entry;
+            try {
+                entry = PeerWire.compactPeer(
+                        peer.address.substring(0, colon),
+                        Integer.parseInt(peer.address.substring(colon + 1)));
+            } catch (NumberFormatException e) { continue; }
             if (entry != null) compact.add(entry);
             if (compact.size() >= 50) break;
         }
@@ -768,6 +793,10 @@ public final class TorrentEngine extends Proto.BaseRunner {
     private void onBlock(Peer peer, int piece, int begin, byte[] data)
             throws IOException {
         if (meta == null || piece < 0 || piece >= meta.pieceCount()) return;
+        // A block must lie inside its piece; otherwise a hostile/buggy peer
+        // could write over neighbouring pieces in the store.
+        if (data == null || data.length == 0 || begin < 0
+                || (long) begin + data.length > meta.pieceSize(piece)) return;
         PieceState state = activePieces.get(piece);
         if (state == null) return;
         int block = begin / PeerWire.BLOCK_SIZE;
@@ -813,8 +842,15 @@ public final class TorrentEngine extends Proto.BaseRunner {
         if (ok) {
             synchronized (this) { Torrent.setPiece(have, state.piece); }
             downloadedBytes.set(picker.downloadedBytes(have));
-            checkpoint();
-            progress();
+            long now = System.currentTimeMillis();
+            if (now - lastVerifyCheckpointAt >= 2000) {
+                lastVerifyCheckpointAt = now;
+                checkpoint();
+            }
+            if (now - lastVerifyProgressAt >= 250) {
+                lastVerifyProgressAt = now;
+                progress();
+            }
             for (Peer peer : peers.values()) {
                 try { peer.session.sendHave(state.piece); }
                 catch (Exception ignored) {}
@@ -859,9 +895,10 @@ public final class TorrentEngine extends Proto.BaseRunner {
 
     private void maybeRequestMetadata(Peer peer) {
         if (meta != null) return;
-        if (peer.session.peerMetadataSize > 0)
+        if (peer.session.peerMetadataSize > 0
+                && peer.session.peerMetadataSize <= MAX_METADATA_BYTES)
             metadataSize = peer.session.peerMetadataSize;
-        if (metadataSize <= 0) return;
+        if (metadataSize <= 0 || metadataSize > MAX_METADATA_BYTES) return;
         int pieces = (int) ((metadataSize + PeerWire.BLOCK_SIZE - 1)
                 / PeerWire.BLOCK_SIZE);
         for (int i = 0; i < pieces; i++) {
@@ -876,21 +913,26 @@ public final class TorrentEngine extends Proto.BaseRunner {
 
     private void onMetadataData(Peer peer, Map<String, Object> dict, byte[] data)
             throws IOException {
-        int piece = (int) Bencode.num(dict, "piece", -1);
+        long pieceLong = Bencode.num(dict, "piece", -1);
         long total = Bencode.num(dict, "total_size", -1);
-        if (piece < 0 || total <= 0) return;
-        metadataSize = total;
-        metadataPieces.put(piece, data);
+        if (pieceLong < 0 || total <= 0 || total > MAX_METADATA_BYTES) return;
+        if (data == null || data.length > PeerWire.BLOCK_SIZE) return;
         int pieces = (int) ((total + PeerWire.BLOCK_SIZE - 1)
                 / PeerWire.BLOCK_SIZE);
+        if (pieceLong >= pieces) return;
+        int piece = (int) pieceLong;
+        metadataSize = total;
+        metadataPieces.put(piece, data);
         if (metadataPieces.size() >= pieces) {
             byte[] info = new byte[(int) total];
             for (int i = 0; i < pieces; i++) {
                 byte[] part = metadataPieces.get(i);
                 if (part == null) return;
-                System.arraycopy(part, 0, info, i * PeerWire.BLOCK_SIZE,
-                        Math.min(part.length,
-                                (int) total - i * PeerWire.BLOCK_SIZE));
+                int dstOff = i * PeerWire.BLOCK_SIZE;
+                if (dstOff < 0 || dstOff >= info.length) return;
+                int copyLen = Math.min(part.length, info.length - dstOff);
+                if (copyLen > 0)
+                    System.arraycopy(part, 0, info, dstOff, copyLen);
             }
             if (!Arrays.equals(Torrent.sha1(info), infoHash())) {
                 metadataPieces.clear();
@@ -1006,6 +1048,8 @@ public final class TorrentEngine extends Proto.BaseRunner {
                             peerInterested = false;
                             break;
                         case PeerWire.HAVE: {
+                            if (message.payload == null
+                                    || message.payload.length < 4) break;
                             int piece = message.piece();
                             if (meta != null && piece >= 0
                                     && piece < meta.pieceCount()) {
@@ -1028,9 +1072,13 @@ public final class TorrentEngine extends Proto.BaseRunner {
                             requestBlocks(this);
                             break;
                         case PeerWire.REQUEST:
-                            serveRequest(message);
+                            if (message.payload != null
+                                    && message.payload.length >= 12)
+                                serveRequest(message);
                             break;
                         case PeerWire.PIECE: {
+                            if (message.payload == null
+                                    || message.payload.length < 8) break;
                             byte[] data = Arrays.copyOfRange(message.payload, 8,
                                     message.payload.length);
                             onBlock(this, message.piece(), message.begin(), data);
@@ -1074,7 +1122,8 @@ public final class TorrentEngine extends Proto.BaseRunner {
             int begin = message.begin();
             int length = message.length();
             if (piece < 0 || piece >= meta.pieceCount()
-                    || length <= 0 || length > 128 * 1024) return;
+                    || begin < 0 || length <= 0 || length > 128 * 1024
+                    || (long) begin + length > meta.pieceSize(piece)) return;
             synchronized (TorrentEngine.this) {
                 if (!Torrent.hasPiece(have, piece)) return;
             }

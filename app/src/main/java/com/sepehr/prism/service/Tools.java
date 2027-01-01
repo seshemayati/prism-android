@@ -110,14 +110,18 @@ public final class Tools {
             Enumeration<? extends ZipEntry> e = zf.entries();
             while (e.hasMoreElements()) names.add(e.nextElement().getName());
         }
+        String destCanon = dest.getCanonicalPath() + File.separator;
         try (ZipInputStream zin = new ZipInputStream(
                 new BufferedInputStream(new FileInputStream(zip)))) {
             ZipEntry entry;
             byte[] buf = new byte[64 * 1024];
             while ((entry = zin.getNextEntry()) != null) {
                 String name = entry.getName();
-                if (name.contains("..")) continue;
+                if (name.startsWith("/") || name.contains("..")) continue;
                 File out = new File(dest, name);
+                String outCanon = out.getCanonicalPath();
+                if (!outCanon.startsWith(destCanon)
+                        && !outCanon.equals(dest.getCanonicalPath())) continue;
                 if (entry.isDirectory()) { out.mkdirs(); continue; }
                 if (out.getParentFile() != null) out.getParentFile().mkdirs();
                 if (entry.getSize() >= 0 && entry.getSize() < 256) {
@@ -127,11 +131,15 @@ public final class Tools {
                             ? name.substring(0, name.lastIndexOf('/') + 1) + target
                             : target;
                     if (!target.isEmpty() && !target.contains("\n")
+                            && !target.startsWith("/") && !target.contains("..")
                             && names.contains(sibling)) {
-                        try {
-                            Os.symlink(target, out.getAbsolutePath());
-                            continue;
-                        } catch (Exception ignored) {}
+                        File resolved = new File(out.getParentFile(), target);
+                        if (resolved.getCanonicalPath().startsWith(destCanon)) {
+                            try {
+                                Os.symlink(target, out.getAbsolutePath());
+                                continue;
+                            } catch (Exception ignored) {}
+                        }
                     }
                     try (OutputStream os = new BufferedOutputStream(
                             new FileOutputStream(out))) {
@@ -141,7 +149,9 @@ public final class Tools {
                     try (OutputStream os = new BufferedOutputStream(
                             new FileOutputStream(out))) {
                         int n;
-                        while ((n = zin.read(buf)) > 0) os.write(buf, 0, n);
+                        while ((n = zin.read(buf)) >= 0) {
+                            if (n > 0) os.write(buf, 0, n);
+                        }
                     }
                 }
                 out.setExecutable(true, false);
@@ -187,10 +197,12 @@ public final class Tools {
             cancelled = true;
             try { process.destroy(); } catch (Exception ignored) {}
             // Give ffmpeg a moment, then force.
-            new Thread(() -> {
+            Thread killer = new Thread(() -> {
                 try { Thread.sleep(1500); } catch (Exception ignored) {}
                 try { process.destroyForcibly(); } catch (Exception ignored) {}
-            }).start();
+            }, "prism-kill-child");
+            killer.setDaemon(true);
+            killer.start();
         }
         public boolean cancelled() { return cancelled; }
     }
@@ -256,10 +268,13 @@ public final class Tools {
                                  LineListener listener) throws IOException {
         CountDownLatch latch = new CountDownLatch(1);
         Result[] box = new Result[1];
-        start(ctx, argv, cwd, listener, r -> { box[0] = r; latch.countDown(); });
+        Running running = start(ctx, argv, cwd, listener, r -> { box[0] = r; latch.countDown(); });
         try { latch.await(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        return box[0];
+        catch (InterruptedException e) {
+            running.cancel();
+            Thread.currentThread().interrupt();
+        }
+        return box[0] != null ? box[0] : new Result();
     }
 
     public static List<String> ytdlpArgv(Context ctx, List<String> args) {
@@ -288,12 +303,16 @@ public final class Tools {
     static void copy(InputStream in, OutputStream out) throws IOException {
         byte[] buf = new byte[64 * 1024];
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        while ((n = in.read(buf)) >= 0) {
+            if (n > 0) out.write(buf, 0, n);
+        }
     }
     private static byte[] readAll(InputStream in, byte[] buf) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        while ((n = in.read(buf)) >= 0) {
+            if (n > 0) out.write(buf, 0, n);
+        }
         return out.toByteArray();
     }
     private static String readText(File f) {

@@ -56,7 +56,8 @@ public final class SponsorBlock {
     }
 
     public static String requestUrl(String api, String videoId, List<String> categories) {
-        String prefix = sha256Hex(videoId).substring(0, 4);
+        String hash = sha256Hex(videoId == null ? "" : videoId);
+        String prefix = hash.length() >= 4 ? hash.substring(0, 4) : hash;
         StringBuilder cats = new StringBuilder("[");
         for (int i = 0; i < categories.size(); i++) {
             if (i > 0) cats.append(',');

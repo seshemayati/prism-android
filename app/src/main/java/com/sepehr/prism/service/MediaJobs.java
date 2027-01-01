@@ -119,10 +119,17 @@ public final class MediaJobs {
                              Tools.LineListener listener) throws Exception {
             CountDownLatch latch = new CountDownLatch(1);
             Tools.Result[] box = new Tools.Result[1];
-            child = Tools.start(ctx, argv, cwd, listener,
+            Tools.Running proc = Tools.start(ctx, argv, cwd, listener,
                     r -> { box[0] = r; latch.countDown(); });
-            latch.await();
-            child = null;
+            child = proc;
+            try {
+                latch.await();
+            } catch (InterruptedException e) {
+                proc.cancel();
+                throw e;
+            } finally {
+                child = null;
+            }
             checkPaused();
             return box[0];
         }
@@ -185,61 +192,68 @@ public final class MediaJobs {
             Map<String, Object> state = stateOf(item);
             YtDlp.Options opts = optionsFrom(state);
             File work = Tools.workDir(ctx, item.id);
-            // Fresh probe: stream URLs are short-lived.
-            Tools.Result probe = runTool(Tools.ytdlpArgv(ctx,
-                    YtDlp.probeArgs(ytContext(), item.url, false)), work, null);
-            if (probe.exitCode != 0)
-                throw new IOException("yt-dlp probe failed: " + tail(probe.stderrTail));
-            Video.Info info = Video.parse(probe.stdout);
-            if (info.playlist) throw new IOException("playlist entry expected");
-            if (info.hasDrm) throw new IOException("DRM-protected video");
-            List<Video.Choice> choices = Video.choices(info, opts.container,
-                    Json.str(state, "preferredCodec", ""));
-            if (choices.isEmpty()) throw new IOException("no downloadable formats");
-            Video.Choice choice = pickChoice(choices, state);
-            item.totalSize = choice.estSize;
-            events.onProbed(choice.estSize, true);
+            try {
+                // Fresh probe: stream URLs are short-lived.
+                Tools.Result probe = runTool(Tools.ytdlpArgv(ctx,
+                        YtDlp.probeArgs(ytContext(), item.url, false)), work, null);
+                if (probe.exitCode != 0)
+                    throw new IOException("yt-dlp probe failed: " + tail(probe.stderrTail));
+                Video.Info info = Video.parse(probe.stdout);
+                if (info.playlist) throw new IOException("playlist entry expected");
+                if (info.hasDrm) throw new IOException("DRM-protected video");
+                List<Video.Choice> choices = Video.choices(info, opts.container,
+                        Json.str(state, "preferredCodec", ""));
+                if (choices.isEmpty()) throw new IOException("no downloadable formats");
+                Video.Choice choice = pickChoice(choices, state);
+                item.totalSize = choice.estSize;
+                events.onProbed(choice.estSize, true);
 
-            boolean whole = opts.sectionStart < 0;
-            boolean accelerated = Json.bool(state, "accelerate", true)
-                    && choice.accelerable && whole
-                    && !opts.sponsorblock.equals("remove")
-                    && !info.isLive;
-            File output = null;
-            List<File> sidecars = new ArrayList<>();
-            if (accelerated) {
-                try {
-                    output = accelerated(info, choice, opts, state, work, sidecars);
-                } catch (InterruptedException e) {
-                    throw e;
-                } catch (Exception e) {
-                    // Upstream plan_ytdlp_forced fallback (e.g. 403).
-                    output = null;
-                    sidecars.clear();
+                boolean whole = opts.sectionStart < 0;
+                boolean accelerated = Json.bool(state, "accelerate", true)
+                        && choice.accelerable && whole
+                        && !opts.sponsorblock.equals("remove")
+                        && !info.isLive;
+                File output = null;
+                List<File> sidecars = new ArrayList<>();
+                if (accelerated) {
+                    try {
+                        output = accelerated(info, choice, opts, state, work, sidecars);
+                    } catch (InterruptedException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        // Upstream plan_ytdlp_forced fallback (e.g. 403).
+                        output = null;
+                        sidecars.clear();
+                    }
                 }
-            }
-            if (output == null) {
-                output = viaYtDlp(info, choice, opts, state, work, sidecars);
-            }
-            checkPaused();
-            String outName = output.getName();
-            item.fileName = outName;
-            String subFolder = Json.str(state, "playlistFolder", "");
-            String uri = manager.publishFile(item, output, outName, subFolder);
-            item.targetUri = uri;
-            for (File side : sidecars) {
-                if (side.exists() && !side.equals(output)) {
-                    String sideUri = manager.publishFile(
-                            item, side, side.getName(), subFolder);
-                    if (item.extraUri == null || item.extraUri.isEmpty())
-                        item.extraUri = sideUri;
+                if (output == null) {
+                    output = viaYtDlp(info, choice, opts, state, work, sidecars);
                 }
+                checkPaused();
+                String outName = output.getName();
+                item.fileName = outName;
+                String subFolder = Json.str(state, "playlistFolder", "");
+                String uri = manager.publishFile(item, output, outName, subFolder);
+                String mainSavePath = item.savePath;
+                item.targetUri = uri;
+                for (File side : sidecars) {
+                    if (side.exists() && !side.equals(output)) {
+                        String sideUri = manager.publishFile(
+                                item, side, side.getName(), subFolder);
+                        if (item.extraUri == null || item.extraUri.isEmpty())
+                            item.extraUri = sideUri;
+                    }
+                }
+                item.savePath = mainSavePath;
+                long size = output.length();
+                item.totalSize = size;
+                downloadedBytes = size;
+                Tools.deleteTree(work);
+                events.onCompleted(size);
+            } finally {
+                File cookieFile = new File(work, "cookies.txt");
+                if (cookieFile.exists()) cookieFile.delete();
             }
-            long size = output.length();
-            item.totalSize = size;
-            downloadedBytes = size;
-            Tools.deleteTree(work);
-            events.onCompleted(size);
         }
 
         private Video.Choice pickChoice(List<Video.Choice> choices,
@@ -293,7 +307,8 @@ public final class MediaJobs {
             if (Json.bool(state, "numberPlaylist", false) && playlistIndex > 0)
                 outName = String.format(Locale.ROOT, "%02d - %s",
                         playlistIndex, outName);
-            String stem = outName.substring(0, outName.length() - ext.length() - 1);
+            int stemEnd = outName.length() - ext.length() - 1;
+            String stem = stemEnd > 0 ? outName.substring(0, stemEnd) : outName;
 
             Video.Format videoFmt = info.formatById(
                     !choice.formatId.isEmpty() ? choice.formatId : choice.videoFormatId);
@@ -447,7 +462,7 @@ public final class MediaJobs {
             String[] error = {null};
             boolean[] wasPaused = {false};
             Sink sink = fileSink(dest);
-            engine = new DownloadEngine(req, sink, new DownloadEngine.Listener() {
+            DownloadEngine localEngine = new DownloadEngine(req, sink, new DownloadEngine.Listener() {
                 @Override public void onProbed(DownloadEngine.ProbeInfo p) {}
                 @Override public void onProgress(long done, long total,
                                                  long speedBps, int c) {
@@ -455,15 +470,21 @@ public final class MediaJobs {
                     progress(doneBase[0] + done, estTotal);
                 }
                 @Override public void onCheckpoint(DownloadEngine.ResumeState s) {
-                    state.put(segKey, s.serializeSegments());
-                    item.protoState = stateJson(state);
-                    manager.db().update(item);
+                    synchronized (manager) {
+                        state.put(segKey, s.serializeSegments());
+                        item.protoState = stateJson(state);
+                        manager.db().updateProtoCheckpoint(
+                                item.id, item.protoState, item.downloaded, item.totalSize);
+                    }
                 }
                 @Override public void onCompleted(long total) { latch.countDown(); }
                 @Override public void onPaused(DownloadEngine.ResumeState s) {
-                    state.put(segKey, s.serializeSegments());
-                    item.protoState = stateJson(state);
-                    manager.db().update(item);
+                    synchronized (manager) {
+                        state.put(segKey, s.serializeSegments());
+                        item.protoState = stateJson(state);
+                        manager.db().updateProtoCheckpoint(
+                                item.id, item.protoState, item.downloaded, item.totalSize);
+                    }
                     wasPaused[0] = true;
                     latch.countDown();
                 }
@@ -472,10 +493,17 @@ public final class MediaJobs {
                     latch.countDown();
                 }
             });
-            engine.start();
-            latch.await();
-            engine = null;
-            sink.close();
+            engine = localEngine;
+            try {
+                localEngine.start();
+                latch.await();
+            } catch (InterruptedException e) {
+                localEngine.pause();
+                throw e;
+            } finally {
+                engine = null;
+                try { sink.close(); } catch (Exception ignored) {}
+            }
             if (wasPaused[0] || paused) throw new InterruptedException("paused");
             if (error[0] != null) throw new IOException(error[0]);
         }
@@ -527,26 +555,21 @@ public final class MediaJobs {
             String url = SponsorBlock.requestUrl(
                     SponsorBlock.DEFAULT_API, videoId, categories);
             Proto.HttpFetcher fetcher = manager.fetcherFor(item);
-            Proto.FetchResult r = fetcher.open(url, null, -1, -1);
-            if (r.code == 404) { r.body.close(); return new ArrayList<>(); }
-            if (r.code >= 400) {
-                r.body.close();
-                throw new IOException("SponsorBlock HTTP " + r.code);
+            try (Proto.FetchResult r = fetcher.open(url, null, -1, -1)) {
+                if (r.code == 404) return new ArrayList<>();
+                if (r.code >= 400) throw new IOException("SponsorBlock HTTP " + r.code);
+                return SponsorBlock.parse(r.readText(), videoId);
             }
-            return SponsorBlock.parse(r.readText(), videoId);
         }
 
         private void fetchToFile(String url, File dest) throws IOException {
             Proto.HttpFetcher fetcher = manager.fetcherFor(item);
-            Proto.FetchResult r = fetcher.open(url, null, -1, -1);
-            if (r.code >= 400) {
-                r.body.close();
-                throw new IOException("HTTP " + r.code);
-            }
-            try (InputStream in = r.body;
-                 OutputStream out = new BufferedOutputStream(
-                         new FileOutputStream(dest))) {
-                Tools.copy(in, out);
+            try (Proto.FetchResult r = fetcher.open(url, null, -1, -1)) {
+                if (r.code >= 400) throw new IOException("HTTP " + r.code);
+                try (OutputStream out = new BufferedOutputStream(
+                        new FileOutputStream(dest))) {
+                    Tools.copy(r.body, out);
+                }
             }
         }
     }
@@ -751,8 +774,8 @@ public final class MediaJobs {
                 if (in == null) throw new IOException("cannot open " + uri);
                 byte[] buf = new byte[64 * 1024];
                 int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
+                while ((n = in.read(buf)) >= 0) {
+                    if (n > 0) out.write(buf, 0, n);
                     if (paused) throw new InterruptedIOException("paused");
                 }
             }
@@ -824,7 +847,15 @@ public final class MediaJobs {
 
     static String sanitizeFile(String name) {
         if (name == null || name.isEmpty()) return "file";
-        return name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        StringBuilder b = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < 0x20 || c == 0x7f || "\\/:*?\"<>|".indexOf(c) >= 0) b.append('_');
+            else b.append(c);
+        }
+        String clean = b.toString().trim();
+        if (clean.isEmpty() || clean.equals(".") || clean.equals("..")) return "file";
+        return clean;
     }
 
     static String stemOf(String name) {

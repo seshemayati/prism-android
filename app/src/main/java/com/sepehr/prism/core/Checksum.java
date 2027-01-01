@@ -57,7 +57,9 @@ public final class Checksum {
             MessageDigest md = MessageDigest.getInstance(algo);
             byte[] buf = new byte[128 * 1024];
             int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            while ((n = in.read(buf)) >= 0) {
+                if (n > 0) md.update(buf, 0, n);
+            }
             return toHex(md.digest());
         } catch (IOException e) {
             throw e;

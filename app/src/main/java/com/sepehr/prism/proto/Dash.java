@@ -324,6 +324,8 @@ public final class Dash {
                 init.init = true;
                 out.add(init);
             }
+            if (rep.listSegments.size() > 200_000)
+                throw new IOException("too many DASH segments");
             out.addAll(rep.listSegments);
             return out;
         }
@@ -361,7 +363,11 @@ public final class Dash {
                     else until = start + d;
                     count = d > 0 ? Math.max(1, (until - start + d - 1) / d) : 1;
                 }
+                if (count > 100_000) throw new IOException(
+                        "SegmentTimeline repeat too large: " + count);
                 for (long k = 0; k < count && number <= maxNumber; k++) {
+                    if (out.size() >= 200_000)
+                        throw new IOException("too many DASH segments");
                     out.add(mediaRef(rep, t, number, start + k * d));
                     number++;
                 }
@@ -376,6 +382,8 @@ public final class Dash {
             for (long k = 0; k < count; k++) {
                 long number = t.startNumber + k;
                 if (number > maxNumber) break;
+                if (out.size() >= 200_000)
+                    throw new IOException("too many DASH segments");
                 long time = t.presentationTimeOffset + k * t.duration;
                 out.add(mediaRef(rep, t, number, time));
             }
@@ -649,7 +657,7 @@ public final class Dash {
         private Mpd fetchMpd() throws IOException {
             Proto.FetchResult r = fetcher.open(url, null, -1, -1);
             if (r.code >= 400) {
-                r.body.close();
+                r.close();
                 throw new IOException("HTTP " + r.code + " for MPD");
             }
             return parse(r.readText(), r.finalUrl);
@@ -677,6 +685,8 @@ public final class Dash {
                     : (audio ? audioDoneSegments : doneSegments);
             long offset = audio ? audioDoneBytes : doneBytes;
             if (out.length() > offset) out.setLength(offset);
+            final long[] lastCheckpoint = {System.currentTimeMillis()};
+            final long[] lastProgress = {0};
             Proto.SegmentWindow.run(from, segments.size(), connections,
                     index -> fetchSegment(segments.get(index)),
                     out, offset,
@@ -694,23 +704,33 @@ public final class Dash {
                             if (n > lastNumber) lastNumber = n;
                         }
                         downloadedBytes.set(doneBytes + audioDoneBytes);
-                        out.sync();
-                        checkpoint();
-                        progress();
+                        long now = System.currentTimeMillis();
+                        if (now - lastCheckpoint[0] >= 2000) {
+                            out.sync();
+                            checkpoint();
+                            lastCheckpoint[0] = now;
+                        }
+                        if (now - lastProgress[0] >= 250) {
+                            progress();
+                            lastProgress[0] = now;
+                        }
                     },
-() -> stopRequested());
+                    () -> stopRequested());
+            out.sync();
+            checkpoint();
         }
 
         byte[] fetchSegment(SegmentRef ref) throws Exception {
             Proto.FetchResult r = fetcher.open(ref.url, null,
                     ref.rangeStart, ref.rangeEnd);
             if (r.code >= 400) {
-                r.body.close();
+                r.close();
                 throw new IOException("HTTP " + r.code + " for segment " + ref.url);
             }
             byte[] data = r.readAll();
             if (ref.rangeStart >= 0 && r.code == 200
                     && ref.rangeEnd >= ref.rangeStart
+                    && ref.rangeStart < data.length
                     && data.length > ref.rangeEnd - ref.rangeStart + 1) {
                 data = Arrays.copyOfRange(data, (int) ref.rangeStart,
                         (int) Math.min(data.length, ref.rangeEnd + 1));
@@ -724,7 +744,7 @@ public final class Dash {
     public static Mpd probe(Proto.Fetcher fetcher, String url) throws IOException {
         Proto.FetchResult r = fetcher.open(url, null, -1, -1);
         if (r.code >= 400) {
-            r.body.close();
+            r.close();
             throw new IOException("HTTP " + r.code);
         }
         return parse(r.readText(), r.finalUrl);

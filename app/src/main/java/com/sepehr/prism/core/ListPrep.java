@@ -109,12 +109,13 @@ public final class ListPrep {
         }
     }
 
+    private static final java.util.regex.Pattern PART_PATTERN = java.util.regex.Pattern.compile(
+            "(part|cd)[._ -]?\\d+|\\.\\d{3}$");
+
     private static boolean sameSeries(DownloadItem a, DownloadItem b) {
         String x = lower(a.fileName), y = lower(b.fileName);
         // Only true part series (partN/CDn/.001), not any similar names.
-        java.util.regex.Pattern part = java.util.regex.Pattern.compile(
-                "(part|cd)[._ -]?\\d+|\\.\\d{3}$");
-        if (!part.matcher(x).find() || !part.matcher(y).find()) return false;
+        if (!PART_PATTERN.matcher(x).find() || !PART_PATTERN.matcher(y).find()) return false;
         int i = 0;
         while (i < Math.min(x.length(), y.length()) && x.charAt(i) == y.charAt(i)) i++;
         return i >= 8; // shared prefix: same release/series

@@ -68,12 +68,23 @@ public final class Proto {
     }
 
     // ------------------------------------------------------------ fetcher
-    public static final class FetchResult {
+    public static final class FetchResult implements Closeable {
         public int code;
         public String contentType, finalUrl;
         public InputStream body;
+        Closeable closeable;
+        @Override public void close() {
+            if (closeable != null) {
+                try { closeable.close(); } catch (Exception ignored) {}
+                closeable = null;
+            }
+            if (body != null) {
+                try { body.close(); } catch (Exception ignored) {}
+            }
+        }
         public byte[] readAll() throws IOException {
-            try (InputStream in = body) { return readFully(in); }
+            try { return readFully(body); }
+            finally { close(); }
         }
         public String readText() throws IOException {
             return new String(readAll(), StandardCharsets.UTF_8);
@@ -87,37 +98,65 @@ public final class Proto {
     }
 
     public static byte[] readFully(InputStream in) throws IOException {
+        if (in == null) return new byte[0];
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[64 * 1024];
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        while ((n = in.read(buf)) >= 0) {
+            if (n > 0) out.write(buf, 0, n);
+        }
         return out.toByteArray();
     }
 
     /** Production fetcher over the HTTP engine's transport (proxy/auth/
      *  headers/referer/cookies exactly like a plain download). */
     public static final class HttpFetcher implements Fetcher {
-        public String userAgent = "Prism/0.3.0 (Android)";
+        public String userAgent = "Prism/1.1.2 (Android)";
         public String referer, cookies, username, password;
         public Map<String, String> headers = new LinkedHashMap<>();
         public ProxySpec proxy;
         public DownloadEngine.Transport transport; // tests
 
+        private static String hostOf(String u) {
+            try { return new URL(u).getHost(); } catch (Exception e) { return ""; }
+        }
+
+        private static boolean sameHost(String a, String b) {
+            String ha = hostOf(a), hb = hostOf(b);
+            return ha != null && hb != null && !ha.isEmpty() && ha.equalsIgnoreCase(hb);
+        }
+
         @Override public FetchResult open(String url, Map<String, String> extra,
                                           long rangeStart, long rangeEnd) throws IOException {
             DownloadEngine.Transport t = transport != null ? transport
                     : new DownloadEngine.HttpTransport(proxy);
+            String origin = url;
             String current = url;
             for (int hop = 0; hop <= 10; hop++) {
+                boolean crossHost = hop > 0 && !sameHost(origin, current);
                 Map<String, String> h = new LinkedHashMap<>();
                 h.put("User-Agent", userAgent);
                 h.put("Accept-Encoding", "identity");
                 if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
-                if (cookies != null && !cookies.isEmpty()) h.put("Cookie", cookies);
-                if (headers != null) h.putAll(headers);
-                if (username != null && !username.isEmpty())
+                if (!crossHost && cookies != null && !cookies.isEmpty()) h.put("Cookie", cookies);
+                if (headers != null) {
+                    for (Map.Entry<String, String> e : headers.entrySet()) {
+                        String k = e.getKey();
+                        if (crossHost && ("authorization".equalsIgnoreCase(k)
+                                || "cookie".equalsIgnoreCase(k))) continue;
+                        h.put(k, e.getValue());
+                    }
+                }
+                if (!crossHost && username != null && !username.isEmpty())
                     h.put("Authorization", Auth.basic(username, password));
-                if (extra != null) h.putAll(extra);
+                if (extra != null) {
+                    for (Map.Entry<String, String> e : extra.entrySet()) {
+                        String k = e.getKey();
+                        if (crossHost && ("authorization".equalsIgnoreCase(k)
+                                || "cookie".equalsIgnoreCase(k))) continue;
+                        h.put(k, e.getValue());
+                    }
+                }
                 if (rangeStart >= 0)
                     h.put("Range", "bytes=" + rangeStart + "-"
                             + (rangeEnd >= rangeStart ? String.valueOf(rangeEnd) : ""));
@@ -135,6 +174,7 @@ public final class Proto {
                 fr.contentType = r.header("Content-Type");
                 fr.finalUrl = current;
                 fr.body = r.body;
+                fr.closeable = r::close;
                 return fr;
             }
             throw new IOException("too many redirects");

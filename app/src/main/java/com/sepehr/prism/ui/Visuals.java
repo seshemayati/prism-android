@@ -12,6 +12,7 @@ public final class Visuals {
 
     public static final class SegmentMapView extends View {
         private final Theme th;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private List<Segment> segments = new ArrayList<>();
         private long total = -1;
         public SegmentMapView(Context ctx, Theme th) { super(ctx); this.th = th; }
@@ -22,8 +23,7 @@ public final class Visuals {
             setMeasuredDimension(MeasureSpec.getSize(w), Ui.dp(getContext(), 72));
         }
         @Override protected void onDraw(Canvas canvas) {
-            float density = Ui.density(getContext());
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Paint p = paint;
             // Dot grid like the reference home artwork: downloaded = lime,
             // in-flight segment = white, remaining = dark gray.
             int cols = 28, rows = 5;
@@ -52,6 +52,9 @@ public final class Visuals {
     public static final class SpeedGraphView extends View {
         private final Theme th;
         private final Deque<Long> samples = new ArrayDeque<>();
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path linePath = new Path();
+        private final Path fillPath = new Path();
         public SpeedGraphView(Context ctx, Theme th) { super(ctx); this.th = th; }
         public void push(long bps) {
             samples.addLast(bps);
@@ -69,7 +72,8 @@ public final class Visuals {
         }
         @Override protected void onDraw(Canvas canvas) {
             float density = Ui.density(getContext());
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Paint p = paint;
+            p.setStyle(Paint.Style.FILL);
             if (samples.size() < 2) {
                 p.setColor(th.trackBg);
                 p.setStrokeWidth(2 * density);
@@ -78,49 +82,59 @@ public final class Visuals {
                 return;
             }
             long max = Math.max(peak(), 1);
-            Path path = new Path();
-            Path fill = new Path();
+            linePath.reset();
+            fillPath.reset();
             int i = 0;
             for (long s : samples) {
                 float x = (float) i / 59f * getWidth();
                 float y = getHeight() - (float) s / max * (getHeight() - density * 8) - density * 4;
-                if (i == 0) { path.moveTo(x, y); fill.moveTo(x, getHeight()); fill.lineTo(x, y); }
-                else { path.lineTo(x, y); fill.lineTo(x, y); }
+                if (i == 0) { linePath.moveTo(x, y); fillPath.moveTo(x, getHeight()); fillPath.lineTo(x, y); }
+                else { linePath.lineTo(x, y); fillPath.lineTo(x, y); }
                 i++;
             }
-            fill.lineTo((float) (i - 1) / 59f * getWidth(), getHeight());
-            fill.close();
+            fillPath.lineTo((float) (i - 1) / 59f * getWidth(), getHeight());
+            fillPath.close();
             p.setColor(Theme.withAlpha(th.accentSolid, 0.16f));
-            canvas.drawPath(fill, p);
+            canvas.drawPath(fillPath, p);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(2 * density);
             p.setColor(th.accentSolid);
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
-            canvas.drawPath(path, p);
+            canvas.drawPath(linePath, p);
         }
     }
 
     /** Thin progress bar with accent gradient fill (tokens --progress-fill). */
     public static final class ProgressBarView extends View {
         private final Theme th;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF trackRect = new RectF();
+        private final RectF fillRect = new RectF();
         private double fraction;
         private int color;
         public ProgressBarView(Context ctx, Theme th) { super(ctx); this.th = th; this.color = th.accent; }
-        public void setFraction(double f, int color) { fraction = f; this.color = color; invalidate(); }
+        public void setFraction(double f, int color) {
+            if (Math.abs(fraction - f) < 0.0005 && this.color == color) return;
+            fraction = f;
+            this.color = color;
+            invalidate();
+        }
         @Override protected void onMeasure(int w, int h) {
             setMeasuredDimension(MeasureSpec.getSize(w), Ui.dp(getContext(), 8));
         }
         @Override protected void onDraw(Canvas canvas) {
             float density = Ui.density(getContext());
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Paint p = paint;
+            float r = 4 * density;
             p.setColor(th.trackBg);
-            canvas.drawRoundRect(new RectF(0, 0, getWidth(), getHeight()), 4 * density, 4 * density, p);
+            trackRect.set(0, 0, getWidth(), getHeight());
+            canvas.drawRoundRect(trackRect, r, r, p);
             float w = (float) (getWidth() * Math.max(0, Math.min(1, fraction)));
             if (w > 0) {
                 p.setColor(color);
-                canvas.drawRoundRect(new RectF(0, 0, Math.max(w, 8 * density), getHeight()),
-                        4 * density, 4 * density, p);
+                fillRect.set(0, 0, Math.max(w, 8 * density), getHeight());
+                canvas.drawRoundRect(fillRect, r, r, p);
             }
         }
     }

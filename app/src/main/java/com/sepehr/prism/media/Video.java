@@ -480,13 +480,15 @@ public final class Video {
                 if (conv == 'd' && fmt.length() > 0) {
                     try {
                         int width = Integer.parseInt(fmt.toString());
-                        value = String.format(Locale.ROOT, "%0" + width + "d",
-                                Long.parseLong(value.isEmpty() ? "0" : value));
+                        if (width > 0 && width <= 16) {
+                            value = String.format(Locale.ROOT, "%0" + width + "d",
+                                    Long.parseLong(value.isEmpty() ? "0" : value));
+                        }
                     } catch (Exception ignored) {}
                 } else if (fmt.toString().startsWith(".")) {
                     try {
                         int cut = Integer.parseInt(fmt.substring(1));
-                        if (value.length() > cut) value = value.substring(0, cut);
+                        if (cut >= 0 && value.length() > cut) value = value.substring(0, cut);
                     } catch (Exception ignored) {}
                 }
                 out.append(value);

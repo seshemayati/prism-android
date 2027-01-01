@@ -86,7 +86,7 @@ public final class SendForegroundService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
-        handler.removeCallbacks(tick);
+        handler.removeCallbacksAndMessages(null);
         releaseWakeLock();
         super.onDestroy();
     }

@@ -124,8 +124,10 @@ public final class Manager {
         recovered = true;
         db.recoverInterrupted();
         if (settings.continueOnStart()) {
-            for (DownloadItem d : db.downloads())
-                if (d.status.equals("paused")) { d.status = "queued"; db.update(d); }
+            db.runInTransaction(() -> {
+                for (DownloadItem d : db.downloads())
+                    if (d.status.equals("paused")) db.updateStatus(d.id, "queued");
+            });
         }
         // Queued items (added with start-now, then the process died before
         // admission) must always re-enter admission on launch; previously
@@ -187,26 +189,28 @@ public final class Manager {
                         int connections, boolean startNow, String referer,
                         long grabberProjectId) {
         List<Category> cats = db.categories();
-        int n = 0;
-        for (String url : urls) {
-            DownloadItem d = new DownloadItem();
-            d.url = url;
-            d.kind = Proto.kindOf(url);
-            d.fileName = DownloadEngine.fileNameFrom(null, url);
-            d.categoryId = categoryId == null || categoryId.equals("auto")
-                    ? Models.classify(cats, d.fileName) : categoryId;
-            d.queueId = queueId;
-            d.connections = Math.max(1, Math.min(settings.maxConnections(), connections));
-            d.referer = referer == null ? "" : referer;
-            d.grabberProjectId = grabberProjectId;
-            d.status = startNow ? "queued" : "paused";
-            d.addedAt = System.currentTimeMillis();
-            db.insert(d);
-            n++;
-        }
+        int[] n = {0};
+        db.runInTransaction(() -> {
+            for (String url : urls) {
+                DownloadItem d = new DownloadItem();
+                d.url = url;
+                d.kind = Proto.kindOf(url);
+                d.fileName = DownloadEngine.fileNameFrom(null, url);
+                d.categoryId = categoryId == null || categoryId.equals("auto")
+                        ? Models.classify(cats, d.fileName) : categoryId;
+                d.queueId = queueId;
+                d.connections = Math.max(1, Math.min(settings.maxConnections(), connections));
+                d.referer = referer == null ? "" : referer;
+                d.grabberProjectId = grabberProjectId;
+                d.status = startNow ? "queued" : "paused";
+                d.addedAt = System.currentTimeMillis();
+                db.insert(d);
+                n[0]++;
+            }
+        });
         notifyChanged();
         pump();
-        return n;
+        return n[0];
     }
 
     // -------------------------------------------------------------- control
@@ -329,25 +333,31 @@ public final class Manager {
     }
 
     public void startAll() {
-        for (DownloadQueue q : db.queues())
-            if (!q.running) { q.running = true; db.updateQueue(q); }
-        for (DownloadItem d : db.downloads()) {
-            if (d.status.equals("paused") || d.status.equals("failed")) {
-                d.status = "queued"; db.update(d);
-            } else {
-                rememberResumeIfPausing(d.id);
+        db.runInTransaction(() -> {
+            for (DownloadQueue q : db.queues())
+                if (!q.running) { q.running = true; db.updateQueue(q); }
+            for (DownloadItem d : db.downloads()) {
+                if (d.status.equals("paused") || d.status.equals("failed")) {
+                    db.updateStatus(d.id, "queued");
+                } else {
+                    rememberResumeIfPausing(d.id);
+                }
             }
-        }
+        });
         notifyChanged(); pump();
     }
 
     public void stopAll() {
-        for (Map.Entry<Long, Runner> en : engines.entrySet()) {
-            control.onPause(en.getKey());
-            en.getValue().pause();
-        }
+        // Pause every active/queued download exactly like pause(id):
+        // the row is recorded paused immediately and a stuck runner
+        // gets the watchdog. The old version only paused engines and
+        // queued rows, so active rows stayed "downloading" — after
+        // Cancel all the notification reconcile treated them as a
+        // fresh run, cleared the dismissal and resurrected them.
+        java.util.Set<Long> ids = new java.util.LinkedHashSet<>(engines.keySet());
         for (DownloadItem d : db.downloads())
-            if (d.status.equals("queued")) { d.status = "paused"; db.update(d); }
+            if (d.isActive() || d.status.equals("queued")) ids.add(d.id);
+        for (Long id : ids) pause(id);
         notifyChanged();
     }
 
@@ -402,59 +412,96 @@ public final class Manager {
 
     // ------------------------------------------------- trash & history
     public int emptyTrash(boolean deleteFiles) {
-        int n = 0;
+        List<DownloadItem> targets = new ArrayList<>();
         for (DownloadItem d : db.downloads())
-            if (d.status.equals("trashed")) { deleteForever(d.id, deleteFiles); n++; }
-        notifyChanged();
-        return n;
+            if (d.status.equals("trashed")) targets.add(d);
+        for (DownloadItem d : targets) {
+            Notify.cancelForDownload(ctx, d.id);
+            control.clear(d.id);
+            Runner e = engines.get(d.id);
+            if (e != null) e.cancel();
+            if (deleteFiles) {
+                Storage.delete(ctx, d.targetUri);
+                if (d.extraUri != null && !d.extraUri.isEmpty())
+                    Storage.delete(ctx, d.extraUri);
+                if ("torrent".equals(d.kind) && d.savePath != null && !d.savePath.isEmpty())
+                    deleteRecursively(new java.io.File(d.savePath));
+            }
+        }
+        db.runInTransaction(() -> {
+            for (DownloadItem d : targets) db.deleteDownload(d.id);
+        });
+        if (!targets.isEmpty()) { notifyChanged(); pump(); }
+        return targets.size();
     }
     public int restoreAllTrash() {
-        int n = 0;
-        for (DownloadItem d : db.downloads())
-            if (d.status.equals("trashed")) { restore(d.id); n++; }
-        notifyChanged();
-        return n;
+        int[] n = {0};
+        db.runInTransaction(() -> {
+            for (DownloadItem d : db.downloads()) {
+                if (!d.status.equals("trashed")) continue;
+                String status = d.totalSize > 0 && d.downloaded >= d.totalSize
+                        ? "completed" : "paused";
+                db.updateStatus(d.id, status);
+                n[0]++;
+            }
+        });
+        if (n[0] > 0) notifyChanged();
+        return n[0];
     }
     /** History clear (upstream: remove completed; extended options here):
      *  mode completed|failed|finished (completed+failed) -> trash;
      *  permanent=true deletes rows (and files when deleteFiles). */
     public int clearHistory(String mode, boolean permanent, boolean deleteFiles) {
-        int n = 0;
+        List<DownloadItem> targets = new ArrayList<>();
         for (DownloadItem d : db.downloads()) {
             boolean match = mode.equals("completed") ? d.isFinished()
                     : mode.equals("failed") ? d.status.equals("failed")
                     : d.isFinished() || d.status.equals("failed");
-            if (!match) continue;
-            if (permanent) deleteForever(d.id, deleteFiles);
-            else trash(d.id);
-            n++;
+            if (match) targets.add(d);
         }
-        notifyChanged();
-        return n;
+        for (DownloadItem d : targets) {
+            Notify.cancelForDownload(ctx, d.id);
+            control.clear(d.id);
+            Runner e = engines.get(d.id);
+            if (e != null) e.cancel();
+            if (permanent && deleteFiles) {
+                Storage.delete(ctx, d.targetUri);
+                if (d.extraUri != null && !d.extraUri.isEmpty())
+                    Storage.delete(ctx, d.extraUri);
+                if ("torrent".equals(d.kind) && d.savePath != null && !d.savePath.isEmpty())
+                    deleteRecursively(new java.io.File(d.savePath));
+            }
+        }
+        db.runInTransaction(() -> {
+            for (DownloadItem d : targets) {
+                if (permanent) db.deleteDownload(d.id);
+                else db.updateStatus(d.id, "trashed");
+            }
+        });
+        if (!targets.isEmpty()) { notifyChanged(); pump(); }
+        return targets.size();
     }
 
     // ------------------------------------------------------------ scheduler
     public void startQueue(long queueId, boolean retryFailed) {
-        for (DownloadQueue q : db.queues()) if (q.id == queueId) {
-            q.running = true;
-            db.updateQueue(q);
-        }
-        if (retryFailed) {
-            for (DownloadItem d : db.downloads())
-                if (d.queueId == queueId && d.status.equals("failed")) {
-                    d.status = "queued"; d.error = ""; db.update(d);
-                }
-        }
-        // Paused items in a scheduled queue start with it.
-        for (DownloadItem d : db.downloads()) {
-            if (d.queueId != queueId) continue;
-            if (d.status.equals("paused")
-                    && !(d.totalSize > 0 && d.downloaded >= d.totalSize)) {
-                d.status = "queued"; db.update(d);
-            } else {
-                rememberResumeIfPausing(d.id);
+        db.runInTransaction(() -> {
+            for (DownloadQueue q : db.queues()) if (q.id == queueId) {
+                q.running = true;
+                db.updateQueue(q);
             }
-        }
+            for (DownloadItem d : db.downloads()) {
+                if (d.queueId != queueId) continue;
+                if (retryFailed && d.status.equals("failed")) {
+                    db.updateStatusAndError(d.id, "queued", "");
+                } else if (d.status.equals("paused")
+                        && !(d.totalSize > 0 && d.downloaded >= d.totalSize)) {
+                    // Paused items in a scheduled queue start with it.
+                    db.updateStatus(d.id, "queued");
+                } else {
+                    rememberResumeIfPausing(d.id);
+                }
+            }
+        });
         notifyChanged();
         pump();
     }
@@ -468,19 +515,25 @@ public final class Manager {
     }
 
     public void stopQueue(long queueId) {
-        for (DownloadQueue q : db.queues()) if (q.id == queueId) {
-            q.running = false;
-            db.updateQueue(q);
-        }
+        // Pause engines first (outside the DB transaction: a runner's
+        // terminal callback writes to the DB and must not queue behind
+        // a transaction this thread is holding), then batch the rows.
+        List<Long> pauseRows = new ArrayList<>();
         for (DownloadItem d : db.downloads()) {
             if (d.queueId != queueId) continue;
             control.onPause(d.id);
             Runner e = engines.get(d.id);
             if (e != null && e.isRunning()) e.pause();
-            else if (d.status.equals("queued") || d.isActive()) {
-                d.status = "paused"; db.update(d);
-            }
+            else if (d.status.equals("queued") || d.isActive())
+                pauseRows.add(d.id);
         }
+        db.runInTransaction(() -> {
+            for (DownloadQueue q : db.queues()) if (q.id == queueId) {
+                q.running = false;
+                db.updateQueue(q);
+            }
+            for (Long id : pauseRows) db.updateStatus(id, "paused");
+        });
         notifyChanged();
     }
 
@@ -529,7 +582,7 @@ public final class Manager {
                 detail = String.valueOf(e.getMessage());
             }
             if (d != null) {
-                db.update(d);
+                db.updateChecksumStatus(d.id, d.checksumStatus);
                 for (Observer o : observers) o.onChecksum(d, ok);
                 notifyChanged();
             }
@@ -546,7 +599,7 @@ public final class Manager {
     public void changeUrl(long id, String newUrl, ChangeUrlCallback cb) {
         io.execute(() -> {
             DownloadItem d = db.download(id);
-            if (d == null) { cb.done(false, "not found"); return; }
+            if (d == null) { if (cb != null) cb.done(false, "not found"); return; }
             boolean wasRunning = isRunning(id) || d.isActive()
                     || d.status.equals("queued");
             try {
@@ -571,6 +624,7 @@ public final class Manager {
                         control.onResume(id, true, true);
                 }
                 DownloadItem fresh = db.download(id);
+                if (fresh == null) throw new IOException("not found");
                 fresh.url = newUrl;
                 fresh.finalUrl = p.finalUrl;
                 fresh.etag = p.etag;
@@ -582,9 +636,9 @@ public final class Manager {
                 db.update(fresh);
                 notifyChanged();
                 pump();
-                cb.done(true, "");
+                if (cb != null) cb.done(true, "");
             } catch (Exception ex) {
-                cb.done(false, String.valueOf(ex.getMessage()));
+                if (cb != null) cb.done(false, String.valueOf(ex.getMessage()));
             }
         });
     }
@@ -616,23 +670,26 @@ public final class Manager {
     /** Validates and applies a settings export; returns applied count. */
     public int importSettingsJson(String text) {
         Map<String, Object> root = Json.parseObject(text);
-        Map<String, Object> map = Json.obj(root.get("settings"));
-        if (map == null) map = root; // tolerate a bare settings object
-        int n = 0;
-        for (Map.Entry<String, Object> e : map.entrySet()) {
-            String key = e.getKey();
-            if (!key.matches("[A-Za-z0-9_.-]+")) continue;
-            if (isSecretSetting(key)) continue;
-            Object v = e.getValue();
-            if (v instanceof String || v instanceof Number || v instanceof Boolean) {
-                db.putSetting(key, String.valueOf(v));
-                n++;
+        Map<String, Object> parsed = Json.obj(root.get("settings"));
+        // tolerate a bare settings object
+        final Map<String, Object> map = parsed != null ? parsed : root;
+        int[] n = {0};
+        db.runInTransaction(() -> {
+            for (Map.Entry<String, Object> e : map.entrySet()) {
+                String key = e.getKey();
+                if (!key.matches("[A-Za-z0-9_.-]+")) continue;
+                if (isSecretSetting(key)) continue;
+                Object v = e.getValue();
+                if (v instanceof String || v instanceof Number || v instanceof Boolean) {
+                    db.putSetting(key, String.valueOf(v));
+                    n[0]++;
+                }
             }
-        }
-        if (n == 0) throw new IllegalArgumentException("no settings found");
+        });
+        if (n[0] == 0) throw new IllegalArgumentException("no settings found");
         refreshGlobalLimiter();
         notifyChanged();
-        return n;
+        return n[0];
     }
 
     /** Download list export, upstream export_list shape
@@ -682,43 +739,47 @@ public final class Manager {
                     false, "", 0);
         }
         Map<String, Object> root = Json.parseObject(trimmed);
-        int n = 0;
-        for (Object o : Json.list(root, "items")) {
-            Map<String, Object> m = Json.obj(o);
-            if (m == null) continue;
-            String url = Json.str(m, "url", "");
-            if (!url.startsWith("http") && !url.startsWith("ftp")
-                    && !url.startsWith("magnet:")) continue;
-            DownloadItem d = new DownloadItem();
-            d.url = url;
-            d.kind = Proto.kindOf(url); // never trust imported kind
-            d.fileName = Json.str(m, "fileName", "");
-            if (d.fileName.isEmpty()) d.fileName = DownloadEngine.fileNameFrom(null, url);
-            d.categoryId = Json.str(m, "category", "other");
-            d.description = Json.str(m, "description", "");
-            d.referer = Json.str(m, "referer", "");
-            d.checksum = Json.str(m, "checksum", "");
-            d.totalSize = Math.max(-1, Json.num(m, "size", -1));
-            d.queueId = Json.num(m, "queueId", 0);
-            boolean queueExists = false;
-            for (DownloadQueue q : db.queues()) if (q.id == d.queueId) queueExists = true;
-            if (!queueExists) d.queueId = db.queues().isEmpty() ? 0 : db.queues().get(0).id;
-            d.connections = Math.max(1, Math.min(settings.maxConnections(),
-                    (int) Json.num(m, "connections", settings.defaultConnections())));
-            StringBuilder mirrors = new StringBuilder();
-            for (Object mm : Json.list(m, "mirrors")) {
-                if (mirrors.length() > 0) mirrors.append('\n');
-                mirrors.append(String.valueOf(mm));
+        List<DownloadQueue> queues = db.queues();
+        Set<Long> queueIds = new HashSet<>();
+        for (DownloadQueue q : queues) queueIds.add(q.id);
+        long fallbackQueueId = queues.isEmpty() ? 0 : queues.get(0).id;
+        int[] n = {0};
+        db.runInTransaction(() -> {
+            for (Object o : Json.list(root, "items")) {
+                Map<String, Object> m = Json.obj(o);
+                if (m == null) continue;
+                String url = Json.str(m, "url", "");
+                if (!url.startsWith("http") && !url.startsWith("ftp")
+                        && !url.startsWith("magnet:")) continue;
+                DownloadItem d = new DownloadItem();
+                d.url = url;
+                d.kind = Proto.kindOf(url); // never trust imported kind
+                d.fileName = Json.str(m, "fileName", "");
+                if (d.fileName.isEmpty()) d.fileName = DownloadEngine.fileNameFrom(null, url);
+                d.categoryId = Json.str(m, "category", "other");
+                d.description = Json.str(m, "description", "");
+                d.referer = Json.str(m, "referer", "");
+                d.checksum = Json.str(m, "checksum", "");
+                d.totalSize = Math.max(-1, Json.num(m, "size", -1));
+                d.queueId = Json.num(m, "queueId", 0);
+                if (!queueIds.contains(d.queueId)) d.queueId = fallbackQueueId;
+                d.connections = Math.max(1, Math.min(settings.maxConnections(),
+                        (int) Json.num(m, "connections", settings.defaultConnections())));
+                StringBuilder mirrors = new StringBuilder();
+                for (Object mm : Json.list(m, "mirrors")) {
+                    if (mirrors.length() > 0) mirrors.append('\n');
+                    mirrors.append(String.valueOf(mm));
+                }
+                d.mirrors = mirrors.toString();
+                d.status = "paused";
+                d.addedAt = System.currentTimeMillis();
+                db.insert(d);
+                n[0]++;
             }
-            d.mirrors = mirrors.toString();
-            d.status = "paused";
-            d.addedAt = System.currentTimeMillis();
-            db.insert(d);
-            n++;
-        }
-        if (n == 0) throw new IllegalArgumentException("no downloads in this file");
+        });
+        if (n[0] == 0) throw new IllegalArgumentException("no downloads in this file");
         notifyChanged();
-        return n;
+        return n[0];
     }
 
     // ------------------------------------------------------------- admission
@@ -985,19 +1046,38 @@ public final class Manager {
         return spec;
     }
 
-    private static volatile ProxySpec authenticatorProxy;
+    // Proxy credentials keyed by proxy host:port: a per-download proxy
+    // must not overwrite the global one's credentials (or vice versa),
+    // and credentials are only handed to the proxy they belong to.
+    private static final Map<String, ProxySpec> PROXY_CREDS = new ConcurrentHashMap<>();
+    private static volatile ProxySpec lastAuthenticatorProxy;
+    private static volatile boolean authenticatorInstalled;
     private static void installProxyAuthenticator(ProxySpec spec) {
-        authenticatorProxy = spec;
-        java.net.Authenticator.setDefault(new java.net.Authenticator() {
-            @Override protected java.net.PasswordAuthentication getPasswordAuthentication() {
-                ProxySpec p = authenticatorProxy;
-                if (p != null && getRequestorType() == RequestorType.PROXY
-                        && !p.username.isEmpty())
-                    return new java.net.PasswordAuthentication(
-                            p.username, p.password.toCharArray());
-                return null;
-            }
-        });
+        if (spec != null && spec.host != null && !spec.host.isEmpty()
+                && spec.username != null && !spec.username.isEmpty()) {
+            PROXY_CREDS.put(spec.host.toLowerCase(Locale.ROOT) + ":" + spec.port, spec);
+            lastAuthenticatorProxy = spec;
+        }
+        if (authenticatorInstalled) return;
+        synchronized (Manager.class) {
+            if (authenticatorInstalled) return;
+            authenticatorInstalled = true;
+            java.net.Authenticator.setDefault(new java.net.Authenticator() {
+                @Override protected java.net.PasswordAuthentication getPasswordAuthentication() {
+                    if (getRequestorType() != RequestorType.PROXY) return null;
+                    String host = getRequestingHost();
+                    ProxySpec p = host != null
+                            ? PROXY_CREDS.get(host.toLowerCase(Locale.ROOT)
+                                    + ":" + getRequestingPort())
+                            : lastAuthenticatorProxy;
+                    if (p != null && p.username != null && !p.username.isEmpty()) {
+                        return new java.net.PasswordAuthentication(
+                                p.username, (p.password == null ? "" : p.password).toCharArray());
+                    }
+                    return null;
+                }
+            });
+        }
     }
 
 
@@ -1014,6 +1094,34 @@ public final class Manager {
         fetcher.headers = req.headers;
         fetcher.userAgent = req.userAgent;
         return fetcher;
+    }
+
+    /**
+     * Apply a runner failure to its row. A late error must not fail a
+     * download the user already paused (pause is recorded in the row
+     * immediately, v1.2.1), nor a trashed/completed one; but a Resume
+     * tapped while the run was winding down (pendingResume) wins over
+     * both paused and failed — the download goes straight back to
+     * queued. Returns true only when the row actually became "failed"
+     * (the only case observers/notifications should hear about).
+     * Callers hold synchronized(this).
+     */
+    private boolean applyFailure(DownloadItem row, String error) {
+        if (row.status.equals("trashed") || row.isFinished()) {
+            control.clear(row.id);
+            return false;
+        }
+        if (control.consumePendingResume(row.id)) {
+            row.status = "queued";
+            row.error = "";
+        } else if (row.status.equals("paused")) {
+            // Stay paused; do not record the late error on the row.
+        } else {
+            row.status = "failed";
+            row.error = error;
+        }
+        row.speedBps = 0;
+        return row.status.equals("failed");
     }
 
     private Proto.Events protoEvents(final DownloadItem item,
@@ -1045,15 +1153,19 @@ public final class Manager {
                 notifyChanged();
             }
             @Override public void onCheckpoint(String state) {
-                if (!isCurrentRunner(item, self[0])) return;
-                DownloadItem row = freshRow(item);
-                row.protoState = mergeState(row.protoState, state);
-                row.downloaded = Math.max(row.downloaded, item.downloaded);
-                if (item.totalSize > 0) row.totalSize = item.totalSize;
-                row.uploaded = item.uploaded;
-                db.update(row);
-                item.protoState = row.protoState;
-                item.status = row.status;
+                synchronized (Manager.this) {
+                    if (!isCurrentRunner(item, self[0])) return;
+                    DownloadItem row = freshRow(item);
+                    row.protoState = mergeState(row.protoState, state);
+                    row.downloaded = Math.max(row.downloaded, item.downloaded);
+                    if (item.totalSize > 0) row.totalSize = item.totalSize;
+                    row.uploaded = item.uploaded;
+                    db.updateProtoCheckpoint(row.id, row.protoState,
+                            row.downloaded, row.totalSize);
+                    if (row.uploaded > 0) db.updateUploaded(row.id, row.uploaded);
+                    item.protoState = row.protoState;
+                    item.status = row.status;
+                }
             }
             @Override public void onCompleted(long total) {
                 synchronized (Manager.this) {
@@ -1078,7 +1190,7 @@ public final class Manager {
             }
             private void completeProto(DownloadItem row, long total) {
                 if (total > 0) row.totalSize = total;
-                row.downloaded = row.totalSize > 0 ? row.totalSize : total;
+                row.downloaded = row.totalSize > 0 ? row.totalSize : Math.max(0, total);
                 row.status = "completed";
                 row.finishedAt = System.currentTimeMillis();
                 row.speedBps = 0; row.error = "";
@@ -1121,16 +1233,11 @@ public final class Manager {
                 synchronized (Manager.this) {
                     if (!isCurrentRunner(item, self[0])) return;
                     DownloadItem row = freshRow(item);
-                    if (!row.status.equals("trashed") && !row.isFinished()) {
-                        row.status = control.consumePendingResume(item.id)
-                                ? "queued" : "failed";
-                    } else {
-                        control.clear(item.id);
-                    }
-                    row.error = error; row.speedBps = 0;
+                    boolean failed = applyFailure(row, error);
                     db.update(row);
                     syncCaptured(item, row);
-                    for (Observer o : observers) o.onFailed(item);
+                    if (failed)
+                        for (Observer o : observers) o.onFailed(item);
                     notifyChanged(); pump();
                 }
             }
@@ -1166,62 +1273,70 @@ public final class Manager {
         Runner runner;
         final Runner[] self = new Runner[1];
         Sink sink = null, audioSink = null;
-        if ("torrent".equals(item.kind)) {
-            runner = buildTorrentEngine(item, limiters, false, self);
-        } else {
-            if (item.targetUri == null || item.targetUri.isEmpty()
-                    || !Storage.exists(ctx, item.targetUri)) {
-                createTarget(item);
-                if (item.targetUri == null) throw new IOException("Cannot create file");
-                db.update(item);
-            }
-            sink = Storage.openSink(ctx, Uri.parse(item.targetUri));
-            if ("hls".equals(item.kind) || "dash".equals(item.kind)) {
-                if (!"0".equals(state.getOrDefault("audioSeparate", ""))) {
-                    if (item.extraUri == null || item.extraUri.isEmpty()
-                            || !Storage.exists(ctx, item.extraUri)) {
-                        createExtraTarget(item);
-                        db.update(item);
-                    }
-                    if (item.extraUri != null && !item.extraUri.isEmpty())
-                        audioSink = Storage.openSink(ctx, Uri.parse(item.extraUri));
-                }
-                boolean audioOnly = "1".equals(state.getOrDefault("audioOnly", ""))
-                        || settings.audioOnlyDefault();
-                if ("hls".equals(item.kind)) {
-                    runner = new Hls.Runner(item.url, fetcherFor(item), sink,
-                            audioSink, item.connections, item.speedLimit,
-                            limiters, settings.preferredHeight(),
-                            Proto.stateInt(state, "variantIndex", -1),
-                            audioOnly, item.protoState, protoEvents(item, self));
-                } else {
-                    runner = new Dash.Runner(item.url, fetcherFor(item), sink,
-                            audioSink, item.connections, item.speedLimit,
-                            limiters, settings.preferredHeight(),
-                            state.getOrDefault("videoRepId", ""),
-                            state.getOrDefault("audioRepId", ""),
-                            audioOnly, item.protoState, protoEvents(item, self));
-                }
-            } else if ("ftp".equals(item.kind)) {
-                Ftp.SocketChannelFactory factory = new Ftp.SocketChannelFactory();
-                factory.proxy = resolveProxy(item);
-                DownloadEngine.Request req = buildRequest(item, queue);
-                runner = new Ftp.Runner(item.url, factory, sink,
-                        item.connections, item.speedLimit, limiters,
-                        req.username, req.password, item.protoState,
-                        protoEvents(item, self));
+        try {
+            if ("torrent".equals(item.kind)) {
+                runner = buildTorrentEngine(item, limiters, false, self);
             } else {
-                throw new IOException("unknown download kind: " + item.kind);
+                if (item.targetUri == null || item.targetUri.isEmpty()
+                        || !Storage.exists(ctx, item.targetUri)) {
+                    createTarget(item);
+                    if (item.targetUri == null) throw new IOException("Cannot create file");
+                    db.update(item);
+                }
+                sink = Storage.openSink(ctx, Uri.parse(item.targetUri));
+                if ("hls".equals(item.kind) || "dash".equals(item.kind)) {
+                    if (!"0".equals(state.getOrDefault("audioSeparate", ""))) {
+                        if (item.extraUri == null || item.extraUri.isEmpty()
+                                || !Storage.exists(ctx, item.extraUri)) {
+                            createExtraTarget(item);
+                            db.update(item);
+                        }
+                        if (item.extraUri != null && !item.extraUri.isEmpty())
+                            audioSink = Storage.openSink(ctx, Uri.parse(item.extraUri));
+                    }
+                    boolean audioOnly = "1".equals(state.getOrDefault("audioOnly", ""))
+                            || settings.audioOnlyDefault();
+                    if ("hls".equals(item.kind)) {
+                        runner = new Hls.Runner(item.url, fetcherFor(item), sink,
+                                audioSink, item.connections, item.speedLimit,
+                                limiters, settings.preferredHeight(),
+                                Proto.stateInt(state, "variantIndex", -1),
+                                audioOnly, item.protoState, protoEvents(item, self));
+                    } else {
+                        runner = new Dash.Runner(item.url, fetcherFor(item), sink,
+                                audioSink, item.connections, item.speedLimit,
+                                limiters, settings.preferredHeight(),
+                                state.getOrDefault("videoRepId", ""),
+                                state.getOrDefault("audioRepId", ""),
+                                audioOnly, item.protoState, protoEvents(item, self));
+                    }
+                } else if ("ftp".equals(item.kind)) {
+                    Ftp.SocketChannelFactory factory = new Ftp.SocketChannelFactory();
+                    factory.proxy = resolveProxy(item);
+                    DownloadEngine.Request req = buildRequest(item, queue);
+                    runner = new Ftp.Runner(item.url, factory, sink,
+                            item.connections, item.speedLimit, limiters,
+                            req.username, req.password, item.protoState,
+                            protoEvents(item, self));
+                } else {
+                    throw new IOException("unknown download kind: " + item.kind);
+                }
             }
-        }
-        self[0] = runner;
-        if (!claimEngine(item, runner)) {
-            // Paused/trashed during connecting: runner never starts, so
-            // it will not close the sinks it owns — do it here.
+            self[0] = runner;
+            if (!claimEngine(item, runner)) {
+                // Paused/trashed during connecting: runner never starts, so
+                // it will not close the sinks it owns — do it here.
+                try { if (sink != null) sink.close(); } catch (Exception ignored) {}
+                try { if (audioSink != null) audioSink.close(); }
+                catch (Exception ignored) {}
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            // Runner construction failed after a sink was opened: the
+            // runner that would own/close it never exists.
             try { if (sink != null) sink.close(); } catch (Exception ignored) {}
-            try { if (audioSink != null) audioSink.close(); }
-            catch (Exception ignored) {}
-            return;
+            try { if (audioSink != null) audioSink.close(); } catch (Exception ignored) {}
+            throw e;
         }
         DownloadItem row = freshRow(item);
         row.status = "downloading";
@@ -1541,6 +1656,8 @@ public final class Manager {
         item.status = "connecting";
         db.update(item);
         io.execute(() -> {
+            Sink sink = null;
+            boolean engineClaimed = false;
             try {
                 // Pause/trash/delete during "connecting" (before the engine
                 // exists) must win over this async start.
@@ -1581,7 +1698,7 @@ public final class Manager {
                     r.segments = DownloadEngine.ResumeState.parseSegments(item.segments);
                     req.resume = r;
                 }
-                Sink sink = Storage.openSink(ctx, Uri.parse(item.targetUri));
+                sink = Storage.openSink(ctx, Uri.parse(item.targetUri));
                 final DownloadEngine[] self = new DownloadEngine[1];
                 DownloadEngine engine = new DownloadEngine(req, sink, new DownloadEngine.Listener() {
                     @Override public void onProbed(DownloadEngine.ProbeInfo p) {
@@ -1609,15 +1726,19 @@ public final class Manager {
                         notifyChanged();
                     }
                     @Override public void onCheckpoint(DownloadEngine.ResumeState s) {
-                        if (isCurrentRunner(item, self[0]))
-                            persistState(item, s);
+                        synchronized (Manager.this) {
+                            if (isCurrentRunner(item, self[0]))
+                                persistState(item, s);
+                        }
                     }
                     @Override public void onCompleted(long total) {
+                        String checksum;
                         synchronized (Manager.this) {
                             if (!claimTerminal(item, self[0])) return;
                             control.clear(item.id);
                             DownloadItem row = freshRow(item);
-                            row.downloaded = row.totalSize > 0 ? row.totalSize : total;
+                            row.downloaded = row.totalSize > 0 ? row.totalSize
+                                    : Math.max(0, total);
                             if (!row.status.equals("trashed")) {
                                 row.status = "completed";
                                 row.finishedAt = System.currentTimeMillis();
@@ -1626,19 +1747,20 @@ public final class Manager {
                             finalizeTarget(row);
                             db.update(row);
                             syncCaptured(item, row);
+                            checksum = row.checksum;
                             for (Observer o : observers) o.onCompleted(item);
                             notifyChanged(); pump();
                             checkQueueDrained(item.queueId);
                         }
                         if (settings.verifyChecksums()
-                                && Checksum.parse(item.checksum) != null)
+                                && Checksum.parse(checksum) != null)
                             verifyChecksum(item.id, null);
                     }
                     @Override public void onPaused(DownloadEngine.ResumeState s) {
                         synchronized (Manager.this) {
                             if (!claimTerminal(item, self[0])) return;
-                            persistState(item, s);
                             DownloadItem row = freshRow(item);
+                            applyResumeState(item, row, s);
                             if (!row.status.equals("trashed")) {
                                 // Resume tapped while winding down: go
                                 // straight back to queued, never strand
@@ -1658,16 +1780,11 @@ public final class Manager {
                         synchronized (Manager.this) {
                             if (!claimTerminal(item, self[0])) return;
                             DownloadItem row = freshRow(item);
-                            if (!row.status.equals("trashed")) {
-                                row.status = control.consumePendingResume(item.id)
-                                        ? "queued" : "failed";
-                            } else {
-                                control.clear(item.id);
-                            }
-                            row.error = error; row.speedBps = 0;
+                            boolean failed = applyFailure(row, error);
                             db.update(row);
                             syncCaptured(item, row);
-                            for (Observer o : observers) o.onFailed(item);
+                            if (failed)
+                                for (Observer o : observers) o.onFailed(item);
                             notifyChanged(); pump();
                         }
                     }
@@ -1677,20 +1794,21 @@ public final class Manager {
                     try { sink.close(); } catch (Exception ignored) {}
                     return;
                 }
+                engineClaimed = true;
                 engine.start();
                 DownloadService.start(ctx);
             } catch (Exception e) {
+                if (!engineClaimed && sink != null) {
+                    try { sink.close(); } catch (Exception ignored) {}
+                }
                 synchronized (Manager.this) {
                     DownloadItem row = freshRow(item);
-                    if (!row.status.equals("trashed")
-                            && !row.status.equals("paused")) {
-                        row.status = control.consumePendingResume(item.id)
-                                ? "queued" : "failed";
-                    }
-                    row.error = String.valueOf(e.getMessage());
+                    boolean failed = applyFailure(row,
+                            String.valueOf(e.getMessage()));
                     db.update(row);
                     syncCaptured(item, row);
-                    for (Observer o : observers) o.onFailed(item);
+                    if (failed)
+                        for (Observer o : observers) o.onFailed(item);
                     notifyChanged(); pump();
                 }
             } finally {
@@ -1733,8 +1851,20 @@ public final class Manager {
      * validators with an empty state from a run that died connecting.
      */
     private void persistState(DownloadItem item, DownloadEngine.ResumeState s) {
-        DownloadItem row = db.download(item.id);
-        if (row == null) return;
+        synchronized (this) {
+            DownloadItem row = db.download(item.id);
+            if (row == null) return;
+            applyResumeState(item, row, s);
+            // Partial write: a concurrent edit (name, queue, limits...)
+            // must not be clobbered by this checkpoint's stale row.
+            db.updateCheckpoint(row.id, row.finalUrl, row.etag, row.lastModified,
+                    row.totalSize, row.resumable, row.segments, row.downloaded);
+        }
+    }
+
+    /** Merge a resume state into a fresh row (no DB write). */
+    private void applyResumeState(DownloadItem item, DownloadItem row,
+                                  DownloadEngine.ResumeState s) {
         String segments = s.serializeSegments();
         if (!segments.isEmpty() || row.segments.isEmpty())
             row.segments = segments;
@@ -1746,7 +1876,6 @@ public final class Manager {
         if (emptyToNull(s.lastModified) != null) row.lastModified = s.lastModified;
         if (emptyToNull(s.finalUrl) != null) row.finalUrl = s.finalUrl;
         row.resumable = s.resumable;
-        db.update(row);
         item.segments = row.segments;
         item.downloaded = row.downloaded;
         item.totalSize = row.totalSize;
@@ -1815,36 +1944,42 @@ public final class Manager {
                 notifyChanged();
             }
             @Override public void onCheckpoint(String state) {
-                if (!isCurrentRunner(item, self[0])) return;
-                DownloadItem row = freshRow(item);
-                if (state != null && !state.isEmpty())
-                    row.protoState = state;
-                row.downloaded = Math.max(row.downloaded, item.downloaded);
-                if (item.totalSize > 0) row.totalSize = item.totalSize;
-                db.update(row);
-                item.protoState = row.protoState;
-                item.status = row.status;
+                synchronized (Manager.this) {
+                    if (!isCurrentRunner(item, self[0])) return;
+                    DownloadItem row = freshRow(item);
+                    if (state != null && !state.isEmpty())
+                        row.protoState = state;
+                    row.downloaded = Math.max(row.downloaded, item.downloaded);
+                    if (item.totalSize > 0) row.totalSize = item.totalSize;
+                    db.updateProtoCheckpoint(row.id, row.protoState,
+                            row.downloaded, row.totalSize);
+                    item.protoState = row.protoState;
+                    item.status = row.status;
+                }
             }
             @Override public void onCompleted(long total) {
+                String checksum;
                 synchronized (Manager.this) {
                     if (!isCurrentRunner(item, self[0])) return;
                     DownloadItem row = freshRow(item);
                     control.clear(item.id);
                     if (!row.status.equals("trashed")) {
                         if (total > 0) row.totalSize = total;
-                        row.downloaded = row.totalSize;
+                        row.downloaded = row.totalSize > 0 ? row.totalSize
+                                : Math.max(0, total);
                         row.status = "completed";
                         row.finishedAt = System.currentTimeMillis();
                     }
                     row.speedBps = 0; row.error = "";
                     db.update(row);
                     syncCaptured(item, row);
+                    checksum = row.checksum;
                     for (Observer o : observers) o.onCompleted(item);
                     notifyChanged(); pump();
                     checkQueueDrained(row.queueId);
                 }
                 if (settings.verifyChecksums()
-                        && Checksum.parse(item.checksum) != null)
+                        && Checksum.parse(checksum) != null)
                     verifyChecksum(item.id, null);
             }
             @Override public void onPaused(String state) {
@@ -1870,16 +2005,11 @@ public final class Manager {
                 synchronized (Manager.this) {
                     if (!isCurrentRunner(item, self[0])) return;
                     DownloadItem row = freshRow(item);
-                    if (!row.status.equals("trashed") && !row.isFinished()) {
-                        row.status = control.consumePendingResume(item.id)
-                                ? "queued" : "failed";
-                    } else {
-                        control.clear(item.id);
-                    }
-                    row.error = error; row.speedBps = 0;
+                    boolean failed = applyFailure(row, error);
                     db.update(row);
                     syncCaptured(item, row);
-                    for (Observer o : observers) o.onFailed(item);
+                    if (failed)
+                        for (Observer o : observers) o.onFailed(item);
                     notifyChanged(); pump();
                 }
             }
@@ -1947,7 +2077,7 @@ public final class Manager {
                             android.provider.DocumentsContract
                                     .getTreeDocumentId(tree));
             for (String part : folder.split("/")) {
-                if (part.isEmpty()) continue;
+                if (part.isEmpty() || part.equals(".") || part.equals("..")) continue;
                 Uri sub = Storage.safChildDirIn(ctx, tree, dir, part);
                 if (sub != null) dir = sub;
             }
@@ -1960,7 +2090,12 @@ public final class Manager {
                     settings.customFolderName().isEmpty()
                             ? "Custom folder" : settings.customFolderName());
             if (target == null) throw new IOException("cannot create file");
-            copyToUri(file, target.uri);
+            try {
+                copyToUri(file, target.uri);
+            } catch (IOException | RuntimeException e) {
+                Storage.delete(ctx, target.uri.toString()); // no orphan
+                throw e;
+            }
             Uri renamed = Storage.finishSaf(ctx, tree, target.uri, name);
             item.savePath = target.displayPath;
             return renamed.toString();
@@ -1971,7 +2106,12 @@ public final class Manager {
                     n -> Storage.mediaStoreExists(ctx, rel, n));
         target = Storage.createMediaStorePath(ctx, rel, name);
         if (target == null) throw new IOException("cannot create file");
-        copyToUri(file, target.uri);
+        try {
+            copyToUri(file, target.uri);
+        } catch (IOException | RuntimeException e) {
+            Storage.delete(ctx, target.uri.toString()); // no orphan
+            throw e;
+        }
         Storage.finishMediaStore(ctx, target.uri);
         item.savePath = target.displayPath;
         return target.uri.toString();
@@ -2032,9 +2172,10 @@ public final class Manager {
     private void muxStreamOutput(DownloadItem item, long total) {
         boolean separateAudio = item.extraUri != null && !item.extraUri.isEmpty()
                 && Storage.length(ctx, item.extraUri) > 0;
+        java.io.File work = null;
         try {
             Tools.ensure(ctx);
-            java.io.File work = Tools.workDir(ctx, item.id);
+            work = Tools.workDir(ctx, item.id);
             java.io.File video = new java.io.File(work,
                     "in-video." + Models.extensionOf(item.fileName));
             copyUriToFile(Uri.parse(item.targetUri), video);
@@ -2058,8 +2199,6 @@ public final class Manager {
                 spec.outputPath = output.getAbsolutePath();
                 args = com.sepehr.prism.media.Ffmpeg.muxArgs(spec);
             } else {
-                args = com.sepehr.prism.media.Ffmpeg.remuxMp4Args(
-                        video.getAbsolutePath(), output.getAbsolutePath());
                 outName = stem + ".mp4";
                 output = new java.io.File(work, outName);
                 args = com.sepehr.prism.media.Ffmpeg.remuxMp4Args(
@@ -2074,19 +2213,21 @@ public final class Manager {
             item.fileName = outName;
             item.targetUri = publishFile(item, output, outName, "");
             item.extraUri = "";
-            Storage.delete(ctx, oldTarget);
-            if (separateAudio) Storage.delete(ctx, oldExtra);
-            else if (!settings.videoRemoveAfterRemux()) {
+            if (separateAudio) {
+                Storage.delete(ctx, oldTarget);
+                Storage.delete(ctx, oldExtra);
+            } else if (!settings.videoRemoveAfterRemux()) {
                 // keep original as the extra file reference
                 item.extraUri = oldTarget;
             } else {
                 Storage.delete(ctx, oldTarget);
             }
-            Tools.deleteTree(work);
             completeMuxed(item, output.length());
         } catch (Exception e) {
             // Fallback: separate files stay, download still completes.
             completeMuxed(item, total);
+        } finally {
+            if (work != null) Tools.deleteTree(work);
         }
     }
 
@@ -2100,7 +2241,7 @@ public final class Manager {
             row.fileName = item.fileName;
             row.savePath = item.savePath;
             if (total > 0) row.totalSize = total;
-            row.downloaded = row.totalSize;
+            row.downloaded = row.totalSize > 0 ? row.totalSize : Math.max(0, total);
             row.status = "completed";
             row.finishedAt = System.currentTimeMillis();
             row.speedBps = 0; row.error = "";

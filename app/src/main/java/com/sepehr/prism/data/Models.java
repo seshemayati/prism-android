@@ -71,6 +71,20 @@ public final class Models {
                 if (!e.trim().isEmpty()) out.add(e.trim().toLowerCase(Locale.ROOT).replace(".", ""));
             return out;
         }
+        public boolean matchesExtension(String ext) {
+            if (extensions == null || ext == null || ext.isEmpty()) return false;
+            String s = extensions;
+            int len = s.length();
+            int i = 0;
+            while (i < len) {
+                while (i < len && (s.charAt(i) == ',' || Character.isWhitespace(s.charAt(i)) || s.charAt(i) == '.')) i++;
+                int start = i;
+                while (i < len && s.charAt(i) != ',' && !Character.isWhitespace(s.charAt(i))) i++;
+                if (i - start == ext.length() && s.regionMatches(true, start, ext, 0, ext.length()))
+                    return true;
+            }
+            return false;
+        }
     }
 
     public static final class DownloadQueue {
@@ -113,8 +127,8 @@ public final class Models {
     public static String classify(List<Category> categories, String fileName) {
         String ext = extensionOf(fileName);
         if (ext.isEmpty()) return "other";
-        for (Category c : categories) if (!c.builtin && c.extensionList().contains(ext)) return c.key;
-        for (Category c : categories) if (c.builtin && c.extensionList().contains(ext)) return c.key;
+        for (Category c : categories) if (!c.builtin && c.matchesExtension(ext)) return c.key;
+        for (Category c : categories) if (c.builtin && c.matchesExtension(ext)) return c.key;
         return "other";
     }
 }

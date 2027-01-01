@@ -88,7 +88,9 @@ public final class Dialogs {
                     return;
                 routedToAllLinks[0] = true;
                 urlIn.postDelayed(() -> {
-                    if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    if (dialogHolder[0] != null && dialogHolder[0].isShowing())
+                        dialogHolder[0].dismiss();
                     Intent i = new Intent(act, AllLinksActivity.class);
                     i.putExtra("text", text);
                     act.startActivity(i);
@@ -184,6 +186,7 @@ public final class Dialogs {
         nameIn.addTextChangedListener(new SimpleWatcher() {
             @Override public void afterTextChanged(Editable s) { nameEdited[0] = true; }
         });
+        final int[] probeGen = {0};
         Runnable probe = () -> {
             String url = urlIn.getText().toString().trim();
             if (url.isEmpty()) return;
@@ -195,6 +198,7 @@ public final class Dialogs {
                 return;
             }
             String kind = Proto.kindOf(url);
+            final int gen = ++probeGen[0];
             probeInfo.setText(i18n.t("Checking…"));
             new Thread(() -> {
                 try {
@@ -204,8 +208,12 @@ public final class Dialogs {
                     if (password != null && !password.isEmpty())
                         temp.passwordEnc = SecretBox.encrypt(password);
                     if (kind.equals("torrent")) {
-                        act.runOnUiThread(() -> probeInfo.setText(
-                                i18n.t("Torrent — you will choose the files next.")));
+                        act.runOnUiThread(() -> {
+                            if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                    || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
+                            probeInfo.setText(
+                                    i18n.t("Torrent — you will choose the files next."));
+                        });
                         return;
                     }
                     if (kind.equals("ftp")) {
@@ -214,6 +222,8 @@ public final class Dialogs {
                         factory.proxy = manager.fetcherFor(temp).proxy;
                         Ftp.Probe p = Ftp.probe(factory, url, username, password);
                         act.runOnUiThread(() -> {
+                            if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                    || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
                             detectedKind[0] = "ftp";
                             probeInfo.setText(Format.bytes(p.size) + " · "
                                     + i18n.t(p.resumable ? "Resumable" : "Not resumable")
@@ -225,8 +235,10 @@ public final class Dialogs {
                     if (kind.equals("hls")) {
                         Hls.Probe p = Hls.probe(manager.fetcherFor(temp), url);
                         act.runOnUiThread(() -> {
+                            if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                    || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
                             detectedKind[0] = "hls";
-                            if (p.master) {
+                            if (p.master && p.masterPlaylist != null && !p.masterPlaylist.variants.isEmpty()) {
                                 List<String> labels = new ArrayList<>();
                                 final List<Integer> indexes = new ArrayList<>();
                                 for (int i = 0; i < p.masterPlaylist.variants.size(); i++) {
@@ -243,9 +255,8 @@ public final class Dialogs {
                                 Ui.styleSpinner(act, th, qualitySp);
                                 qualityLabel.setVisibility(View.VISIBLE);
                                 qualitySp.setVisibility(View.VISIBLE);
-                                int best = Hls.chooseVariant(
-                                        p.masterPlaylist.variants,
-                                        settings.preferredHeight());
+                                int best = Math.max(0, Math.min(p.masterPlaylist.variants.size() - 1,
+                                        Hls.chooseVariant(p.masterPlaylist.variants, settings.preferredHeight())));
                                 qualitySp.setSelection(best);
                                 variantIndex[0] = best;
                                 qualitySp.setOnItemSelectedListener(
@@ -253,10 +264,11 @@ public final class Dialogs {
                                     @Override public void onItemSelected(
                                             AdapterView<?> parent, View view,
                                             int position, long id) {
+                                        if (position < 0 || position >= indexes.size()) return;
                                         int idx = indexes.get(position);
                                         audioOnlyPick[0] = idx == -2;
                                         variantIndex[0] = idx >= 0 ? idx : -1;
-                                        if (idx >= 0) {
+                                        if (idx >= 0 && idx < p.masterPlaylist.variants.size()) {
                                             Hls.Rendition audio = Hls.chooseAudio(
                                                     p.masterPlaylist,
                                                     p.masterPlaylist.variants.get(idx));
@@ -289,6 +301,8 @@ public final class Dialogs {
                     if (kind.equals("dash")) {
                         Dash.Mpd mpd = Dash.probe(manager.fetcherFor(temp), url);
                         act.runOnUiThread(() -> {
+                            if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                    || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
                             detectedKind[0] = "dash";
                             List<Dash.Representation> videos = mpd.videoReps();
                             List<Dash.Representation> audios = mpd.audioReps();
@@ -302,7 +316,8 @@ public final class Dialogs {
                             Dash.Representation best = videos.isEmpty() ? null
                                     : Dash.choose(videos, settings.preferredHeight());
                             if (best != null) {
-                                qualitySp.setSelection(videos.indexOf(best));
+                                int bestIdx = videos.indexOf(best);
+                                if (bestIdx >= 0) qualitySp.setSelection(bestIdx);
                                 videoRepId[0] = best.id;
                             }
                             qualitySp.setOnItemSelectedListener(
@@ -310,6 +325,7 @@ public final class Dialogs {
                                 @Override public void onItemSelected(
                                         AdapterView<?> parent, View view,
                                         int position, long id) {
+                                    if (position < 0) return;
                                     audioOnlyPick[0] = position >= videos.size();
                                     if (!audioOnlyPick[0])
                                         videoRepId[0] = videos.get(position).id;
@@ -332,7 +348,8 @@ public final class Dialogs {
                                     @Override public void onItemSelected(
                                             AdapterView<?> parent, View view,
                                             int position, long id) {
-                                        audioRepId[0] = audios.get(position).id;
+                                        if (position >= 0 && position < audios.size())
+                                            audioRepId[0] = audios.get(position).id;
                                     }
                                     @Override public void onNothingSelected(
                                             AdapterView<?> parent) {}
@@ -359,6 +376,8 @@ public final class Dialogs {
                         // Extensionless stream URL: re-probe as HLS/DASH by
                         // rewriting the kind and running the stream branch.
                         act.runOnUiThread(() -> {
+                            if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                    || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
                             detectedKind[0] = streamKind;
                             probeInfo.setText(i18n.t("Stream") + " · "
                                     + streamKind.toUpperCase(Locale.ROOT));
@@ -366,6 +385,8 @@ public final class Dialogs {
                         return;
                     }
                     act.runOnUiThread(() -> {
+                        if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
                         long free = Storage.freeSpace();
                         probeInfo.setText(Format.bytes(p.totalSize) + " · "
                                 + i18n.t(p.resumable ? "Resumable" : "Not resumable")
@@ -380,7 +401,11 @@ public final class Dialogs {
                             if (cats.get(i).key.equals(catKey)) catSp.setSelection(i);
                     });
                 } catch (Exception e) {
-                    act.runOnUiThread(() -> probeInfo.setText(String.valueOf(e.getMessage())));
+                    act.runOnUiThread(() -> {
+                        if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed()
+                                || (dialogHolder[0] != null && !dialogHolder[0].isShowing())) return;
+                        probeInfo.setText(String.valueOf(e.getMessage()));
+                    });
                 }
             }).start();
         };
@@ -389,7 +414,7 @@ public final class Dialogs {
 
         AlertDialog dialog = builder(act, th).setView(scroll).create();
         dialogHolder[0] = dialog;
-        LinearLayout buttons = Ui.column(act, 0);
+        LinearLayout buttons = Ui.row(act);
         buttons.setPadding(Ui.dp(act, 20), Ui.dp(act, 8), Ui.dp(act, 20), Ui.dp(act, 16));
         Button cancel = Ui.ghostButton(act, th, i18n.t("Cancel"), R.drawable.ic_x);
         cancel.setOnClickListener(v -> dialog.dismiss());
@@ -434,11 +459,13 @@ public final class Dialogs {
             if (kind.equals("dash")) name = streamName(name, ".mp4");
             final String finalName = name;
             final String finalUrl = url;
-            Category cat = cats.get(catSp.getSelectedItemPosition());
-            DownloadQueue q = queues.isEmpty() ? null : queues.get(queueSp.getSelectedItemPosition());
+            int catPos = catSp.getSelectedItemPosition();
+            Category cat = cats.isEmpty() ? null : cats.get(catPos >= 0 && catPos < cats.size() ? catPos : 0);
+            int qPos = queueSp.getSelectedItemPosition();
+            DownloadQueue q = queues.isEmpty() ? null : queues.get(qPos >= 0 && qPos < queues.size() ? qPos : 0);
             Runnable doAdd = () -> {
                 DownloadItem d = new DownloadItem();
-                d.url = finalUrl; d.fileName = finalName; d.categoryId = cat.key;
+                d.url = finalUrl; d.fileName = finalName; d.categoryId = cat == null ? "other" : cat.key;
                 d.kind = kind;
                 Map<String, String> protoState = new LinkedHashMap<>();
                 protoState.put("variantIndex", String.valueOf(variantIndex[0]));
@@ -455,7 +482,7 @@ public final class Dialogs {
                 dialog.dismiss();
             };
             // Conflict handling (upstream conflict=ask/rename/overwrite)
-            if (settings.conflict().equals("ask") && existsAlready(act, settings, cat, name)) {
+            if (cat != null && settings.conflict().equals("ask") && existsAlready(act, settings, cat, name)) {
                 confirmConflict(act, th, i18n, name, doAdd);
                 return;
             }
@@ -463,15 +490,11 @@ public final class Dialogs {
         };
         later.setOnClickListener(submit);
         start.setOnClickListener(submit);
-        // Emulator QA: three weighted pills squeezed "Start download" to
-        // "S...". Primary action full-width, Cancel/Later share the row below.
-        buttons.addView(start, Ui.matchWrap());
-        buttons.addView(Ui.spacer(act, 8));
-        LinearLayout subRow = Ui.row(act);
-        subRow.addView(cancel, Ui.weight(1));
-        subRow.addView(Ui.gap(act, 8));
-        subRow.addView(later, Ui.weight(1));
-        buttons.addView(subRow, Ui.matchWrap());
+        buttons.addView(cancel);
+        buttons.addView(Ui.gap(act, 8));
+        buttons.addView(later, Ui.weight(1));
+        buttons.addView(Ui.gap(act, 8));
+        buttons.addView(start, Ui.weight(1));
         LinearLayout outer = Ui.column(act, 0);
         outer.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -589,6 +612,7 @@ public final class Dialogs {
         } else {
             fetchHolder[0] = manager.fetchTorrentMetadata(magnetUri,
                     (meta, error) -> act.runOnUiThread(() -> {
+                        if (act.isFinishing() || act.isDestroyed() || !dialog.isShowing()) return;
                         if (meta != null) {
                             metaHolder[0] = meta;
                             showFiles.run();
@@ -602,23 +626,26 @@ public final class Dialogs {
             if (fetchHolder[0] != null) fetchHolder[0].cancel();
         });
 
-        LinearLayout buttons = Ui.column(act, 0);
+        LinearLayout buttons = Ui.row(act);
         buttons.setPadding(Ui.dp(act, 20), Ui.dp(act, 8), Ui.dp(act, 20), Ui.dp(act, 16));
         Button cancel = Ui.ghostButton(act, th, i18n.t("Cancel"), R.drawable.ic_x);
         cancel.setOnClickListener(v -> dialog.dismiss());
         Button later = Ui.ghostButton(act, th, i18n.t("Later"), R.drawable.ic_clock);
         Button start = Ui.primaryButton(act, th, i18n.t("Start download"), R.drawable.ic_download);
         View.OnClickListener submit = v -> {
-            Category cat = cats.get(catSp.getSelectedItemPosition());
+            int catPos = catSp.getSelectedItemPosition();
+            String catKey = cats.isEmpty() ? "other"
+                    : cats.get(catPos >= 0 && catPos < cats.size() ? catPos : 0).key;
+            int qPos = queueSp.getSelectedItemPosition();
             DownloadQueue q = queues.isEmpty() ? null
-                    : queues.get(queueSp.getSelectedItemPosition());
+                    : queues.get(qPos >= 0 && qPos < queues.size() ? qPos : 0);
             try {
                 if (torrentBytes != null) {
                     manager.addTorrentBytes(torrentBytes, prioritiesHolder[0],
-                            cat.key, q == null ? 0 : q.id, v == start);
+                            catKey, q == null ? 0 : q.id, v == start);
                 } else {
                     manager.addMagnet(magnetUri, prioritiesHolder[0],
-                            cat.key, q == null ? 0 : q.id, v == start);
+                            catKey, q == null ? 0 : q.id, v == start);
                 }
                 dialog.dismiss();
             } catch (Exception e) {
@@ -628,15 +655,11 @@ public final class Dialogs {
         };
         later.setOnClickListener(submit);
         start.setOnClickListener(submit);
-        // Emulator QA: three weighted pills squeezed "Start download" to
-        // "S...". Primary action full-width, Cancel/Later share the row below.
-        buttons.addView(start, Ui.matchWrap());
-        buttons.addView(Ui.spacer(act, 8));
-        LinearLayout subRow = Ui.row(act);
-        subRow.addView(cancel, Ui.weight(1));
-        subRow.addView(Ui.gap(act, 8));
-        subRow.addView(later, Ui.weight(1));
-        buttons.addView(subRow, Ui.matchWrap());
+        buttons.addView(cancel);
+        buttons.addView(Ui.gap(act, 8));
+        buttons.addView(later, Ui.weight(1));
+        buttons.addView(Ui.gap(act, 8));
+        buttons.addView(start, Ui.weight(1));
         LinearLayout outer = Ui.column(act, 0);
         outer.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -912,19 +935,22 @@ public final class Dialogs {
             String pass = passIn.getText().toString();
             if (!pass.isEmpty() || d.passwordEnc.isEmpty())
                 d.passwordEnc = SecretBox.encrypt(pass);
-            d.authMode = AUTH_MODES[authSp.getSelectedItemPosition()];
+            int authPos = authSp.getSelectedItemPosition();
+            d.authMode = AUTH_MODES[authPos >= 0 && authPos < AUTH_MODES.length ? authPos : 0];
             d.referer = refererIn.getText().toString().trim();
             d.userAgent = uaIn.getText().toString().trim();
             d.cookies = cookiesIn.getText().toString().trim();
             d.headers = headersIn.getText().toString().trim();
             d.mirrors = mirrorsIn.getText().toString().trim();
+            String prevChecksum = d.checksum == null ? "" : d.checksum;
             String checksum = checksumIn.getText().toString().trim();
             com.sepehr.prism.core.Checksum.Expected parsed =
                     com.sepehr.prism.core.Checksum.parse(checksum);
             d.checksum = parsed != null ? parsed.toString() : checksum;
-            if (parsed == null || !parsed.toString().equals(d.checksum))
+            if (!d.checksum.equals(prevChecksum))
                 d.checksumStatus = "";
-            d.proxyMode = PROXY_MODES[proxySp.getSelectedItemPosition()];
+            int proxyPos = proxySp.getSelectedItemPosition();
+            d.proxyMode = PROXY_MODES[proxyPos >= 0 && proxyPos < PROXY_MODES.length ? proxyPos : 0];
             d.proxyHost = proxyHostIn.getText().toString().trim();
             d.proxyPort = parseInt(proxyPortIn.getText().toString());
             d.proxyUsername = proxyUserIn.getText().toString().trim();
@@ -969,9 +995,12 @@ public final class Dialogs {
                     String newUrl = urlIn.getText().toString().trim();
                     if (!newUrl.equals(fresh.url) && !newUrl.isEmpty()) {
                         manager.changeUrl(fresh.id, newUrl, (ok, detail) ->
-                                act.runOnUiThread(() -> Toast.makeText(act,
-                                        ok ? i18n.t("Address refreshed") : detail,
-                                        Toast.LENGTH_LONG).show()));
+                                act.runOnUiThread(() -> {
+                                    if (act.isFinishing() || act.isDestroyed()) return;
+                                    Toast.makeText(act,
+                                            ok ? i18n.t("Address refreshed") : detail,
+                                            Toast.LENGTH_LONG).show();
+                                }));
                     }
                     done.run();
                 })
@@ -1008,6 +1037,7 @@ public final class Dialogs {
                     status.setText(i18n.t("Checking…"));
                     manager.changeUrl(item.id, url, (ok, detail) ->
                             act.runOnUiThread(() -> {
+                                if (act.isFinishing() || act.isDestroyed() || !d.isShowing()) return;
                                 if (ok) {
                                     Toast.makeText(act, i18n.t("Address refreshed"),
                                             Toast.LENGTH_SHORT).show();
@@ -1039,10 +1069,12 @@ public final class Dialogs {
         if (!item.checksum.isEmpty()) {
             Button verify = Ui.ghostButton(act, th, i18n.t("Verify checksum"), R.drawable.ic_shield_check);
             verify.setOnClickListener(v -> Manager.get(act).verifyChecksum(
-                    item.id, (ok, detail) -> act.runOnUiThread(() ->
-                            Toast.makeText(act, i18n.t(ok
-                                    ? "Checksum verified" : "Checksum mismatch")
-                                    + " · " + detail, Toast.LENGTH_LONG).show())));
+                    item.id, (ok, detail) -> act.runOnUiThread(() -> {
+                        if (act.isFinishing() || act.isDestroyed()) return;
+                        Toast.makeText(act, i18n.t(ok
+                                ? "Checksum verified" : "Checksum mismatch")
+                                + " · " + detail, Toast.LENGTH_LONG).show();
+                    })));
             root.addView(Ui.spacer(act, 8));
             root.addView(verify, Ui.matchWrap());
         }

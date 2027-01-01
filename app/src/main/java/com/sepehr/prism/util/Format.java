@@ -7,6 +7,12 @@ import java.util.*;
 public final class Format {
     private Format() {}
     private static final String[] UNITS = {"B", "KB", "MB", "GB", "TB"};
+    private static final ThreadLocal<SimpleDateFormat> TIME_FMT =
+            ThreadLocal.withInitial(() -> new SimpleDateFormat("HH:mm", Locale.getDefault()));
+    private static final ThreadLocal<SimpleDateFormat> DATE_FMT =
+            ThreadLocal.withInitial(() -> new SimpleDateFormat("d MMM yyyy", Locale.getDefault()));
+    private static final ThreadLocal<Locale> FMT_LOCALE =
+            ThreadLocal.withInitial(Locale::getDefault);
 
     public static String bytes(long n) {
         if (n < 0) return "—";
@@ -60,7 +66,8 @@ public final class Format {
         String tail = name.substring(Math.max(0, tailStart));
         int headBudget = maxChars - tail.length() - 1;
         if (headBudget < 6) { // tail alone is long: keep its end
-            return "…" + name.substring(name.length() - (maxChars - 1));
+            if (maxChars <= 1) return "…";
+            return "…" + name.substring(Math.max(0, name.length() - (maxChars - 1)));
         }
         String head = name.substring(0, headBudget);
         int cut = Math.max(head.lastIndexOf('.'),
@@ -96,12 +103,19 @@ public final class Format {
         if (ms <= 0) return "—";
         Calendar now = Calendar.getInstance();
         Calendar c = Calendar.getInstance(); c.setTimeInMillis(ms);
-        String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(ms));
+        Locale cur = Locale.getDefault();
+        if (!cur.equals(FMT_LOCALE.get())) {
+            FMT_LOCALE.set(cur);
+            TIME_FMT.set(new SimpleDateFormat("HH:mm", cur));
+            DATE_FMT.set(new SimpleDateFormat("d MMM yyyy", cur));
+        }
+        Date d = new Date(ms);
+        String time = TIME_FMT.get().format(d);
         if (sameDay(now, c)) return todayLabel + " " + time;
         now.add(Calendar.DAY_OF_YEAR, -1);
         if (sameDay(now, c)) return yesterdayLabel + " " + time;
         if (jalali) return Jalali.format(ms);
-        return new SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(new Date(ms));
+        return DATE_FMT.get().format(d);
     }
 
     private static boolean sameDay(Calendar a, Calendar b) {

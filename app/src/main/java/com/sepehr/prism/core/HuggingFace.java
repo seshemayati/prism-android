@@ -590,14 +590,18 @@ public final class HuggingFace {
             "Q4_0", "MXFP4", "MXFP4_MOE", "Q5_K_M", "UD-Q5_K_XL", "Q5_K_S",
             "Q6_K", "UD-Q6_K_XL", "Q8_0", "UD-Q8_K_XL"};
 
+    private static final Set<String> ALT_DIRS = new HashSet<>(Arrays.asList(
+            "onnx", "openvino", "coreml", "tflite", "mlx", "original", "tensorrt"));
+    private static final Set<String> ALT_EXTS = new HashSet<>(Arrays.asList(
+            "h5", "msgpack", "ot", "onnx", "onnx_data", "tflite", "mlmodel", "pb"));
+
     /** Folders/formats that repeat the main weights in another form. */
     private static boolean isAlternativeFormat(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
-        String top = lower.split("/")[0];
-        if (Arrays.asList("onnx", "openvino", "coreml", "tflite", "mlx",
-                "original", "tensorrt").contains(top)) return true;
-        if (Arrays.asList("h5", "msgpack", "ot", "onnx", "onnx_data",
-                "tflite", "mlmodel", "pb").contains(lowerExt(lower))) return true;
+        int slash = lower.indexOf('/');
+        String top = slash >= 0 ? lower.substring(0, slash) : lower;
+        if (ALT_DIRS.contains(top)) return true;
+        if (ALT_EXTS.contains(lowerExt(lower))) return true;
         return lower.endsWith("/model.mlpackage");
     }
 

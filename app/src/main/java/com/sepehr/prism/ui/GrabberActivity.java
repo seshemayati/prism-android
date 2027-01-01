@@ -39,6 +39,13 @@ public final class GrabberActivity extends Activity {
     private final List<Grabber.FoundFile> results =
             Collections.synchronizedList(new ArrayList<>());
     private final List<CheckBox> checks = new ArrayList<>();
+    private final Set<String> uncheckedUrls = new HashSet<>();
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean renderScheduled;
+    private final Runnable renderRunnable = () -> {
+        renderScheduled = false;
+        if (!isFinishing() && !isDestroyed()) renderResults();
+    };
     private Grabber.Crawler crawler;
     private long currentProjectId;
     private List<DownloadQueue> queues;
@@ -55,6 +62,7 @@ public final class GrabberActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
         if (crawler != null) crawler.cancel();
         super.onDestroy();
     }
@@ -244,7 +252,8 @@ public final class GrabberActivity extends Activity {
         Grabber.Config cfg = new Grabber.Config();
         cfg.startUrl = urlIn.getText().toString().trim();
         cfg.depth = Math.max(0, Math.min(10, Dialogs.parseInt(depthIn.getText().toString())));
-        cfg.scope = SCOPES[scopeSp.getSelectedItemPosition()];
+        int scopePos = scopeSp.getSelectedItemPosition();
+        cfg.scope = SCOPES[scopePos >= 0 && scopePos < SCOPES.length ? scopePos : 0];
         cfg.extensions = ProxySpec.parseList(extIn.getText().toString());
         cfg.includeEmbedded = embeddedSw.isChecked();
         cfg.filesAnyHost = anyHostSw.isChecked();
@@ -259,7 +268,7 @@ public final class GrabberActivity extends Activity {
         cfg.cookies = cookiesIn.getText().toString().trim();
         cfg.headers = Manager.parseHeaders(headersIn.getText().toString());
         String ua = manager.settings().userAgent();
-        cfg.userAgent = ua.isEmpty() ? "Prism/0.2.0 (Android)" : ua;
+        cfg.userAgent = ua.isEmpty() ? "Prism/1.1.2 (Android)" : ua;
         return cfg;
     }
 
@@ -286,21 +295,32 @@ public final class GrabberActivity extends Activity {
             return;
         }
         results.clear();
+        uncheckedUrls.clear();
         renderResults();
         startBtn.setEnabled(false);
         statusView.setText(i18n.t("Crawl progress") + "…");
         crawler = new Grabber.Crawler(cfg, new AndroidFetcher(), new Grabber.Listener() {
             @Override public void onPage(String url, int depth, int pages, int queued) {
-                runOnUiThread(() -> statusView.setText(
-                        i18n.t("Pages scanned") + ": " + pages + " · " + url));
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    statusView.setText(
+                            i18n.t("Pages scanned") + ": " + pages + " · " + url);
+                });
             }
             @Override public void onFile(Grabber.FoundFile file) {
                 results.add(file);
-                runOnUiThread(GrabberActivity.this::renderResults);
+                if (!renderScheduled) {
+                    renderScheduled = true;
+                    uiHandler.postDelayed(renderRunnable, 250);
+                }
             }
             @Override public void onError(String url, String error) {}
             @Override public void onFinished(int pages, int files, boolean cancelled) {
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    uiHandler.removeCallbacks(renderRunnable);
+                    renderScheduled = false;
+                    renderResults();
                     startBtn.setEnabled(true);
                     statusView.setText(i18n.t(cancelled ? "Crawl stopped" : "Crawl finished")
                             + " · " + i18n.t("{files} on {count} pages",
@@ -377,17 +397,43 @@ public final class GrabberActivity extends Activity {
         private HttpURLConnection open(String url, Map<String, String> headers)
                 throws IOException {
             ProxySpec spec = globalProxy();
-            Proxy proxy = spec.toJavaProxy(url);
-            HttpURLConnection c = (HttpURLConnection) (proxy == null
-                    ? new URL(url).openConnection() : new URL(url).openConnection(proxy));
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(30000);
-            c.setInstanceFollowRedirects(true);
-            for (Map.Entry<String, String> h : headers.entrySet())
-                c.setRequestProperty(h.getKey(), h.getValue());
-            if (spec.appliesTo(url) && spec.proxyAuthorization() != null)
-                c.setRequestProperty("Proxy-Authorization", spec.proxyAuthorization());
-            return c;
+            String current = url;
+            String origHost = null;
+            try { origHost = new URL(url).getHost(); } catch (Exception ignored) {}
+            for (int hop = 0; hop <= 10; hop++) {
+                String scheme = current.contains(":")
+                        ? current.substring(0, current.indexOf(':')).toLowerCase(Locale.ROOT)
+                        : "";
+                if (!"http".equals(scheme) && !"https".equals(scheme))
+                    throw new IOException("Unsupported redirect scheme");
+                URL u = new URL(current);
+                boolean crossHost = origHost != null && !origHost.equalsIgnoreCase(u.getHost());
+                Proxy proxy = spec.toJavaProxy(current);
+                HttpURLConnection c = (HttpURLConnection) (proxy == null
+                        ? u.openConnection() : u.openConnection(proxy));
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(false);
+                for (Map.Entry<String, String> h : headers.entrySet()) {
+                    String k = h.getKey();
+                    if (crossHost && ("authorization".equalsIgnoreCase(k)
+                            || "cookie".equalsIgnoreCase(k))) continue;
+                    c.setRequestProperty(k, h.getValue());
+                }
+                if (spec.appliesTo(current) && spec.proxyAuthorization() != null)
+                    c.setRequestProperty("Proxy-Authorization", spec.proxyAuthorization());
+                int code = c.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = c.getHeaderField("Location");
+                    c.disconnect();
+                    if (loc == null || loc.isEmpty() || hop == 10)
+                        throw new IOException("Invalid redirect");
+                    current = new URL(u, loc).toString();
+                    continue;
+                }
+                return c;
+            }
+            throw new IOException("Too many redirects");
         }
     }
 
@@ -409,9 +455,13 @@ public final class GrabberActivity extends Activity {
                         || f.url.toLowerCase(Locale.ROOT).contains(filter);
                 LinearLayout row = Ui.row(this);
                 CheckBox cb = Ui.checkBox(this);
-                cb.setChecked(true);
+                cb.setChecked(!uncheckedUrls.contains(f.url));
                 cb.setTag(f);
-                cb.setOnCheckedChangeListener((b, v) -> updateCount());
+                cb.setOnCheckedChangeListener((b, v) -> {
+                    if (v) uncheckedUrls.remove(f.url);
+                    else uncheckedUrls.add(f.url);
+                    updateCount();
+                });
                 checks.add(cb);
                 row.addView(cb);
                 LinearLayout col = new LinearLayout(this);
@@ -453,7 +503,8 @@ public final class GrabberActivity extends Activity {
     private void downloadSelected() {
         List<Grabber.FoundFile> sel = selected();
         if (sel.isEmpty()) return;
-        long queueId = queues.isEmpty() ? 0 : queues.get(queueSp.getSelectedItemPosition()).id;
+        int qPos = queueSp.getSelectedItemPosition();
+        long queueId = queues.isEmpty() ? 0 : queues.get(qPos >= 0 && qPos < queues.size() ? qPos : 0).id;
         int n = 0;
         List<Category> cats = manager.db().categories();
         for (Grabber.FoundFile f : sel) {
@@ -498,11 +549,12 @@ public final class GrabberActivity extends Activity {
 
     private void refreshProjects() {
         projectsBox.removeAllViews();
-        if (manager.db().grabberProjects().isEmpty())
+        List<GrabberProject> projects = manager.db().grabberProjects();
+        if (projects.isEmpty())
             projectsBox.addView(Ui.text(this, th,
                     i18n.t("No saved projects yet."),
                     Theme.TEXT_SM, th.textTertiary, false), Ui.matchWrap());
-        for (GrabberProject p : manager.db().grabberProjects()) {
+        for (GrabberProject p : projects) {
             LinearLayout row = Ui.row(this);
             Button open = Ui.ghostButton(this, th, p.name, R.drawable.ic_folder_open);
             open.setOnClickListener(v -> openProject(p));
@@ -526,6 +578,7 @@ public final class GrabberActivity extends Activity {
         try {
             loadConfig(Grabber.Config.fromJson(Json.parseObject(p.configJson)));
             results.clear();
+            uncheckedUrls.clear();
             Object parsed = Json.parse(p.resultsJson);
             if (parsed instanceof List) {
                 for (Object o : (List<?>) parsed) {

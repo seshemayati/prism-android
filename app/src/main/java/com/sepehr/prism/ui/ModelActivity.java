@@ -100,9 +100,12 @@ public final class ModelActivity extends Activity {
         }
     }
 
+    private LinearLayout sortRow;
+
     @Override protected void onDestroy() {
-        super.onDestroy();
+        handler.removeCallbacksAndMessages(null);
         io.shutdownNow();
+        super.onDestroy();
     }
 
     private void buildUi() {
@@ -174,35 +177,13 @@ public final class ModelActivity extends Activity {
 
         // Sort choice (Android addition; upstream sorts by downloads for a
         // query and trending for the empty list).
-        LinearLayout sortRow = new LinearLayout(this);
+        sortRow = new LinearLayout(this);
         sortRow.setOrientation(LinearLayout.HORIZONTAL);
         sortRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams sr = Ui.matchWrap();
         sr.topMargin = Ui.dp(this, 6);
         sortRow.setLayoutParams(sr);
-        TextView sortLabel = Ui.small(this, i18n.t("Sort by"));
-        sortRow.addView(sortLabel);
-        final String[][] sorts = {
-            {"", "Most downloaded"}, {"trendingScore", "Trending"},
-            {"likes", "Most liked"}};
-        int[] sortIcons = {R.drawable.ic_download, R.drawable.ic_trending_up,
-                R.drawable.ic_heart};
-        for (int oi = 0; oi < sorts.length; oi++) {
-            final String[] option = sorts[oi];
-            final TextView chip = Ui.chip(this, i18n.t(option[1]),
-                    sort.equals(option[0]), sortIcons[oi]);
-            LinearLayout.LayoutParams cp = Ui.wrap();
-            cp.leftMargin = Ui.dp(this, 6);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    sort = option[0];
-                    buildUiRefresh();
-                    if (repo == null)
-                        runSearch(queryInput.getText().toString().trim());
-                }
-            });
-            sortRow.addView(chip, cp);
-        }
+        renderSortRow();
         content.addView(sortRow);
 
         problemView = Ui.small(this, "");
@@ -263,13 +244,34 @@ public final class ModelActivity extends Activity {
         setContentView(root);
     }
 
-    /** Rebuild keeping state (sort chips reflect the choice). */
-    private void buildUiRefresh() {
-        String q = queryInput == null ? "" : queryInput.getText().toString();
-        buildUi();
-        queryInput.setText(q);
-        queryInput.setSelection(q.length());
-        render();
+    /** Refresh only the sort chips without recreating the entire view tree. */
+    private void renderSortRow() {
+        if (sortRow == null) return;
+        sortRow.removeAllViews();
+        TextView sortLabel = Ui.small(this, i18n.t("Sort by"));
+        sortRow.addView(sortLabel);
+        final String[][] sorts = {
+            {"", "Most downloaded"}, {"trendingScore", "Trending"},
+            {"likes", "Most liked"}};
+        int[] sortIcons = {R.drawable.ic_download, R.drawable.ic_trending_up,
+                R.drawable.ic_heart};
+        for (int oi = 0; oi < sorts.length; oi++) {
+            final String[] option = sorts[oi];
+            final TextView chip = Ui.chip(this, i18n.t(option[1]),
+                    sort.equals(option[0]), sortIcons[oi]);
+            LinearLayout.LayoutParams cp = Ui.wrap();
+            cp.leftMargin = Ui.dp(this, 6);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (sort.equals(option[0])) return;
+                    sort = option[0];
+                    renderSortRow();
+                    if (repo == null)
+                        runSearch(queryInput.getText().toString().trim());
+                }
+            });
+            sortRow.addView(chip, cp);
+        }
     }
 
     private LinearLayout buildTokenCard() {
@@ -361,7 +363,7 @@ public final class ModelActivity extends Activity {
                             ModelActivity.this, query, sortBy);
                     handler.post(new Runnable() {
                         @Override public void run() {
-                            if (gen != generation) return;
+                            if (gen != generation || isFinishing() || isDestroyed()) return;
                             searching = false;
                             spinner.setVisibility(View.GONE);
                             hits = result;
@@ -372,7 +374,7 @@ public final class ModelActivity extends Activity {
                 } catch (final HfApi.HfException e) {
                     handler.post(new Runnable() {
                         @Override public void run() {
-                            if (gen != generation) return;
+                            if (gen != generation || isFinishing() || isDestroyed()) return;
                             searching = false;
                             spinner.setVisibility(View.GONE);
                             hits = new ArrayList<>();
@@ -389,14 +391,16 @@ public final class ModelActivity extends Activity {
         final int gen = ++generation;
         loadingRepo = true;
         spinner.setVisibility(View.VISIBLE);
+        final String fUri = folderUri;
         io.execute(new Runnable() {
             @Override public void run() {
                 try {
                     final HuggingFace.Repo loaded = HfApi.repo(
                             ModelActivity.this, input);
+                    final Map<String, String> foundPresent = computePresentFor(loaded, fUri);
                     handler.post(new Runnable() {
                         @Override public void run() {
-                            if (gen != generation) return;
+                            if (gen != generation || isFinishing() || isDestroyed()) return;
                             loadingRepo = false;
                             spinner.setVisibility(View.GONE);
                             repo = loaded;
@@ -404,8 +408,10 @@ public final class ModelActivity extends Activity {
                             suggestion = loaded.suggestion;
                             chosenVariant = suggestion.variant;
                             extrasOn = true;
+                            present.clear();
+                            present.putAll(foundPresent);
                             applySelection();
-                            computePresent();
+                            selected.removeAll(present.keySet());
                             showProblem(null);
                             render();
                         }
@@ -413,7 +419,7 @@ public final class ModelActivity extends Activity {
                 } catch (final HfApi.HfException e) {
                     handler.post(new Runnable() {
                         @Override public void run() {
-                            if (gen != generation) return;
+                            if (gen != generation || isFinishing() || isDestroyed()) return;
                             loadingRepo = false;
                             spinner.setVisibility(View.GONE);
                             repo = null;
@@ -424,6 +430,27 @@ public final class ModelActivity extends Activity {
                     });
                 }
             }
+        });
+    }
+
+    private void refreshPresentAsync() {
+        final HuggingFace.Repo r = repo;
+        if (r == null) {
+            present.clear();
+            render();
+            return;
+        }
+        final String fUri = folderUri;
+        final int gen = ++generation;
+        io.execute(() -> {
+            final Map<String, String> found = computePresentFor(r, fUri);
+            handler.post(() -> {
+                if (gen != generation || isFinishing() || isDestroyed()) return;
+                present.clear();
+                present.putAll(found);
+                selected.removeAll(present.keySet());
+                render();
+            });
         });
     }
 
@@ -448,24 +475,24 @@ public final class ModelActivity extends Activity {
         return suggestion.extras.contains(path);
     }
 
-    /** Files already downloaded or in the list start unselected. */
-    private void computePresent() {
-        present.clear();
-        if (repo == null) return;
+    /** Files already downloaded or in the list start unselected. Runs off UI thread. */
+    private Map<String, String> computePresentFor(HuggingFace.Repo r, String fUri) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (r == null) return out;
         String endpoint = settings.hfEndpoint();
         Set<String> listedUrls = new HashSet<>();
         for (Models.DownloadItem d : Db.get(this).downloads())
             if (!"trashed".equals(d.status) && !"failed".equals(d.status))
                 listedUrls.add(d.url);
-        String subdir = folderUri == null
-                ? HuggingFace.modelSubdir(repo.kind, repo.id)
-                : HuggingFace.modelSubdirInFolder(repo.kind, repo.id);
-        for (HuggingFace.RepoFile f : repo.files) {
+        String subdir = fUri == null
+                ? HuggingFace.modelSubdir(r.kind, r.id)
+                : HuggingFace.modelSubdirInFolder(r.kind, r.id);
+        for (HuggingFace.RepoFile f : r.files) {
             String url = HuggingFace.fileUrl(
-                    HuggingFace.endpoint(endpoint), repo.kind, repo.id,
-                    repo.sha, f.path);
+                    HuggingFace.endpoint(endpoint), r.kind, r.id,
+                    r.sha, f.path);
             if (listedUrls.contains(url)) {
-                present.put(f.path, "listed");
+                out.put(f.path, "listed");
                 continue;
             }
             if (f.size <= 0) continue;
@@ -474,19 +501,19 @@ public final class ModelActivity extends Activity {
             String dir = rel.substring(0, slash);
             String name = rel.substring(slash + 1);
             long onDisk;
-            if (folderUri != null) {
+            if (fUri != null) {
                 String relInFolder = HuggingFace.modelSubdirInFolder(
-                        repo.kind, repo.id)
+                        r.kind, r.id)
                         + "/" + f.path;
-                onDisk = Storage.safLength(this, Uri.parse(folderUri),
+                onDisk = Storage.safLength(this, Uri.parse(fUri),
                         relInFolder);
             } else {
                 onDisk = Storage.mediaStoreLength(this,
                         "Download/Prism/" + dir, name);
             }
-            if (onDisk == f.size) present.put(f.path, "disk");
+            if (onDisk == f.size) out.put(f.path, "disk");
         }
-        selected.removeAll(present.keySet());
+        return out;
     }
 
     private String problemText(HuggingFace.Problem p) {
@@ -774,8 +801,7 @@ public final class ModelActivity extends Activity {
                             folderUri = null;
                             folderLabel = null;
                             settings.setHfFolder(null, null);
-                            computePresent();
-                            render();
+                            refreshPresentAsync();
                         }
                     });
             LinearLayout.LayoutParams rp2 = Ui.wrap();
@@ -921,8 +947,7 @@ public final class ModelActivity extends Activity {
         folderUri = uri.toString();
         folderLabel = Storage.safDisplayName(this, uri);
         settings.setHfFolder(folderUri, folderLabel);
-        computePresent();
-        render();
+        refreshPresentAsync();
     }
 
     private void download(String mode) {

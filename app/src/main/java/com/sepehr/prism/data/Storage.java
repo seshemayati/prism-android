@@ -60,7 +60,7 @@ public final class Storage {
         Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         if (uri == null) return null;
         Target t = new Target();
-        t.uri = uri; t.mediaStore = true; t.displayPath = rel + "/" + fileName;
+        t.uri = uri; t.mediaStore = true; t.displayPath = rel + "/" + actualDisplayName(ctx, uri, fileName);
         return t;
     }
 
@@ -77,8 +77,19 @@ public final class Storage {
         if (uri == null) return null;
         Target t = new Target();
         t.uri = uri; t.mediaStore = true;
-        t.displayPath = relPath + "/" + fileName;
+        t.displayPath = relPath + "/" + actualDisplayName(ctx, uri, fileName);
         return t;
+    }
+
+    private static String actualDisplayName(Context ctx, Uri uri, String fallback) {
+        try (Cursor c = ctx.getContentResolver().query(uri,
+                new String[]{MediaStore.Downloads.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignored) {}
+        return fallback;
     }
 
     public static void finishMediaStore(Context ctx, Uri uri) {
@@ -122,7 +133,7 @@ public final class Storage {
                 DocumentsContract.getTreeDocumentId(treeUri));
         if (relPath == null || relPath.isEmpty()) return dir;
         for (String part : relPath.split("/")) {
-            if (part.isEmpty()) continue;
+            if (part.isEmpty() || ".".equals(part) || "..".equals(part)) continue;
             Uri child = null;
             String docId = DocumentsContract.getDocumentId(dir);
             Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -183,8 +194,8 @@ public final class Storage {
     public static long safLength(Context ctx, Uri treeUri, String relPath) {
         try {
             int slash = relPath.lastIndexOf('/');
-            String dir = slash > 0 ? relPath.substring(0, slash) : "";
-            String name = slash > 0 ? relPath.substring(slash + 1) : relPath;
+            String dir = slash >= 0 ? relPath.substring(0, slash) : "";
+            String name = slash >= 0 ? relPath.substring(slash + 1) : relPath;
             Uri dirUri = safDirPath(ctx, treeUri, dir, false);
             if (dirUri == null) return -1;
             Uri child = safChild(ctx, treeUri, dirUri, name);
@@ -356,7 +367,9 @@ public final class Storage {
                         channel.write(ByteBuffer.wrap(new byte[1]), length - 1);
                 }
             }
-            @Override public long length() throws IOException { return channel.size(); }
+            @Override public long length() throws IOException {
+                synchronized (channel) { return channel.size(); }
+            }
             @Override public void sync() throws IOException { channel.force(false); }
             @Override public void close() throws IOException {
                 try { channel.close(); } finally { pfd.close(); }
@@ -395,8 +408,6 @@ public final class Storage {
     }
 
     public static String humanPath(String rel) {
-        return rel == null ? "" : rel.replaceFirst("^Download/", "Download/");
+        return rel == null ? "" : rel;
     }
-
-    static { Locale.getDefault(); }
 }

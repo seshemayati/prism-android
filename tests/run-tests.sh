@@ -17,7 +17,7 @@ javac -encoding UTF-8 -d "$OUT" \
   app/src/main/java/com/sepehr/prism/send/LocalSend.java \
   app/src/main/java/com/sepehr/prism/util/Format.java \
   app/src/main/java/com/sepehr/prism/service/ResumeControl.java \
-  tests/EngineTest.java tests/Phase2Test.java tests/Phase3Test.java tests/Phase4Test.java tests/Phase5Test.java tests/AllLinksTest.java tests/QaTest.java tests/PauseResumeTest.java tests/NotificationTest.java
+  tests/EngineTest.java tests/Phase2Test.java tests/Phase3Test.java tests/Phase4Test.java tests/Phase5Test.java tests/AllLinksTest.java tests/QaTest.java tests/PauseResumeTest.java tests/NotificationTest.java tests/V130Test.java
 java ${JAVA_OPTS:-} -cp "$OUT" EngineTest
 java ${JAVA_OPTS:-} -cp "$OUT" Phase2Test
 java ${JAVA_OPTS:-} -cp "$OUT" Phase3Test
@@ -27,3 +27,4 @@ java ${JAVA_OPTS:-} -cp "$OUT" AllLinksTest
 java ${JAVA_OPTS:-} -cp "$OUT" QaTest
 java ${JAVA_OPTS:-} -cp "$OUT" PauseResumeTest
 java ${JAVA_OPTS:-} -cp "$OUT" NotificationTest
+java ${JAVA_OPTS:-} -cp "$OUT" V130Test

@@ -162,9 +162,11 @@ public final class Grabber {
     public static String resolve(String base, String href) {
         if (href == null) return null;
         String h = href.trim();
-        if (h.isEmpty() || h.startsWith("#") || h.startsWith("javascript:")
-                || h.startsWith("mailto:") || h.startsWith("tel:")
-                || h.startsWith("data:") || h.startsWith("blob:")) return null;
+        if (h.isEmpty() || h.startsWith("#")) return null;
+        String lower = h.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("javascript:") || lower.startsWith("mailto:")
+                || lower.startsWith("tel:") || lower.startsWith("data:")
+                || lower.startsWith("blob:")) return null;
         try {
             URL u = new URL(new URL(base), h);
             if (!u.getProtocol().equals("http") && !u.getProtocol().equals("https")) return null;
@@ -350,9 +352,17 @@ public final class Grabber {
         }
 
         private Map<String, String> headersFor(String url) {
-            Map<String, String> h = new LinkedHashMap<>(cfg.headers);
+            Map<String, String> h = new LinkedHashMap<>();
+            boolean creds = credentialsAllowed(cfg.startUrl, url);
+            for (Map.Entry<String, String> e : cfg.headers.entrySet()) {
+                // Custom Authorization/Cookie headers are credentials too:
+                // they must not ride to another domain / downgrade.
+                if (!creds && ("authorization".equalsIgnoreCase(e.getKey())
+                        || "cookie".equalsIgnoreCase(e.getKey()))) continue;
+                h.put(e.getKey(), e.getValue());
+            }
             if (!cfg.userAgent.isEmpty()) h.put("User-Agent", cfg.userAgent);
-            if (credentialsAllowed(cfg.startUrl, url)) {
+            if (creds) {
                 if (!cfg.cookies.isEmpty()) h.put("Cookie", cfg.cookies);
                 if (!cfg.username.isEmpty())
                     h.put("Authorization", Auth.basic(cfg.username, cfg.password));
@@ -366,7 +376,8 @@ public final class Grabber {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];
         int n;
-        while ((n = in.read(buf)) > 0) {
+        while ((n = in.read(buf)) >= 0) {
+            if (n == 0) continue;
             out.write(buf, 0, n);
             if (out.size() > 2 * 1024 * 1024) break;
         }

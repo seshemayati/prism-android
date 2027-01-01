@@ -2,6 +2,12 @@
 
 نسخه اندرویدی [Prism](https://github.com/FortoGraphy/prism-download-manager) — دانلودمنیجر متن‌باز و جایگزین IDM — برای استفاده شخصی، با همان قابلیت‌ها، تنظیمات و پیش‌فرض‌های نسخه دسکتاپ و رابط «Noir» مشکی/لیمویی (طراحی مجدد نسخه 1.1.0 طبق عکس‌های مرجع سپهر). فقط arm64، اندروید ۱۰ به بالا.
 
+## نسخه 1.3.0 — یک جزیره، اعلان آرام‌تر + سخت‌سازی گزینشی
+- HyperIsland: دیگر دو جزیره نمی‌آید که یکی باز نشود. دقیقاً یک اعلان داده جزیره دارد: یک دانلود فعال = همان دانلود؛ چند دانلود = فقط خلاصه (با ضربه و دکمه‌های «توقف همه/لغو همه» که کار می‌کنند) و بقیه اعلان ساده‌اند. اعلان‌های متوقف هم دیگر گروه‌بندی نمی‌شوند تا HyperOS خلاصه خودکار نسازد
+- اعلان پشت سر هم نمی‌آید: خلاصه هم مثل بقیه سقف یک به‌روزرسانی در ثانیه دارد (قبلاً از این سقف رد می‌شد)، محتوای یکسان دوباره پست نمی‌شود، و «لغو» اعلان فرزند و خلاصه و سرویس را با هم می‌برد و برنمی‌گردد. در خلاصه دکمه «لغو همه» اضافه شد
+- سخت‌سازی گزینشی از نسخه بررسی‌شده (بدون جایگزینی کل پروژه و بدون رگرسیون‌هایش؛ زبان سیستم، اثر انگشت LocalSend، شناسه برنامه و کتابخانه‌های yt-dlp/ffmpeg سر جایشان‌اند): حذف Authorization/Cookie در ریدایرکت بین‌میزبان، گارد zip-slip، سقف عمق Bencode، عدد صحیح دقیق در Json، خطای HTTP 416 دیگر دانلود را الکی کامل نمی‌کند، دیتابیس WAL + ایندکس + نوشتن جزئی/ترنزکشن، چک‌پوینت همگام، خطای دیررس دانلود متوقف را «ناموفق» نمی‌کند (اولویت با ادامه‌ای که هنگام توقف زده شده)، زمان‌بند خارج از ترد اصلی، پاک‌سازی cookies.txt بعد از خطای ویدیو، سقف حجم فایل واردکردنی و گاردهای رابط
+- تست: تست‌های JVM (از جمله V130Test تازه)، Robolectric و شبیه‌ساز اندروید ۱۰؛ جزئیات و موارد تست‌نشده روی گوشی واقعی در [docs/QA-1.1.1.md](docs/QA-1.1.1.md)
+
 ## نسخه 1.2.1 — رفع اسپم اعلان، کنسل و گیرکردن Pause + تست شبیه‌ساز
 - اعلان دیگر پشت سر هم نمی‌آید: امضای اعلان کوانتیزه شد (درصد و بازه سرعت) و سقف سخت یک به‌روزرسانی در ثانیه برای هر اعلان گذاشته شد؛ تغییر وضعیت (توقف/ادامه/پایان) فوری است
 - کنسل واقعاً اعلان را می‌برد: قبلاً بعد از کنسل، سرویس یک اعلان جایگزین (placeholder) دوباره پست می‌کرد و اعلان می‌ماند؛ حالا کنسل اعلان فرزند و خلاصه را حذف می‌کند و کال‌بک‌های دیررس پیشرفت نمی‌توانند برش گردانند. کشیدن اعلان متوقف هم همین کار را می‌کند
@@ -55,6 +61,7 @@
 | رفع Pause→Resume + آیکون SVG | 1.1.2 | تمام |
 | اعلان دانلود + HyperIsland | 1.2.0 | تمام |
 | رفع اسپم/کنسل اعلان + گیر Pause + تست شبیه‌ساز | 1.2.1 | تمام |
+| یک جزیره HyperIsland + اعلان آرام‌تر + سخت‌سازی گزینشی | 1.3.0 | تمام |
 
 ## فاز ۴ (نسخه 0.4.0) چه دارد؟
 - ویدیو و MP3 مثل اصل: چسباندن/اشتراک‌گذاری لینک صفحه، بررسی با yt-dlp داخلی (همان ۱۸۰۰+ سایت اصل)، انتخاب کیفیت MP4 تا بهترین موجود و MP3/M4A/Opus/FLAC، زیرنویس (تعبیه و/یا فایل کنار ویدیو، زبان و خودکار)، فصل‌بندی، تصویر بندانگشتی و فراداده، SponsorBlock (خاموش/علامت‌گذاری فصل/حذف)، فهرست پخش با انتخاب ویدیوها، «فقط یک بخش»، شتاب‌دهی با موتور چنداتصاله برای فرمت‌های مستقیم و برگشت به yt-dlp هنگام خطا؛ کوکی/هدر/پروکسی فاز ۲ اعمال می‌شود
@@ -98,7 +105,7 @@
 
 ```bash
 bash tests/run-tests.sh   # تست موتور دانلود
-bash build.sh             # خروجی: build/prism-android-v1.2.1.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
+bash build.sh             # خروجی: build/prism-android-v1.3.0.apk (yt-dlp/ffmpeg از Maven Central با بررسی SHA-256 گرفته می‌شوند)
 ```
 
 در گیت‌هاب هم با هر push، ورک‌فلو `.github/workflows/build.yml` تست و بیلد را اجرا و APK را به‌عنوان artifact می‌گذارد؛ با تگ نسخه (`v*`) APK به Release وصل می‌شود.
@@ -117,6 +124,12 @@ bash build.sh             # خروجی: build/prism-android-v1.2.1.apk (yt-dlp/f
 # Prism for Android
 
 Android port of [Prism](https://github.com/FortoGraphy/prism-download-manager), the open-source IDM alternative — personal use, same features, settings and defaults as upstream, with a black/lime "Noir" interface (v1.1.0 redesign per Sepehr's reference photos). arm64 only, Android 10+.
+
+## v1.3.0 — One island, calmer notifications + selective hardening
+- HyperIsland: no more two islands with one unopenable. Exactly one notification carries the focus payload: a single active download carries it itself; with several, only the summary does (working tap + Pause all/Cancel all) and children stay plain. Paused-only notifications are no longer grouped, so HyperOS cannot synthesize an auto-summary
+- No back-to-back notifications: the summary now obeys the same 1-update/sec cap as children (it used to bypass it), identical content is never re-posted, and Cancel removes child + summary + foreground service with no resurrection. Summary gained a Cancel all action
+- Selective hardening cherry-picked from the reviewed upload (not a wholesale replacement; its regressions stayed out — System language, LocalSend fingerprint pinning, applicationId and the native yt-dlp/ffmpeg libs are unchanged): cross-host redirect credential stripping, zip-slip guard, Bencode depth cap, exact large integers in Json, HTTP 416 no longer fake-completes, DB WAL/indexes/partial writes/transactions, synchronous checkpoint merge, a late error cannot fail a paused download (a Resume tapped while pausing wins), scheduler off the main thread, cookies.txt cleanup after video errors, import size caps, UI lifecycle guards
+- Tests: JVM suite (incl. new V130Test), Robolectric, and the API 29 emulator; details and on-device unverified items in [docs/QA-1.1.1.md](docs/QA-1.1.1.md)
 
 ## v1.2.1 — Notification spam/cancel + stuck Pause fixes, emulator tests
 - Notifications no longer arrive back-to-back: signatures are quantized (percent + speed buckets) with a hard cap of one update per second per notification; state changes still post immediately
@@ -204,7 +217,7 @@ Needs JDK 17 and the Android SDK (build-tools 34, platform android-34). No Gradl
 
 ```bash
 bash tests/run-tests.sh
-bash build.sh   # -> build/prism-android-v1.2.1.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
+bash build.sh   # -> build/prism-android-v1.3.0.apk (fetches yt-dlp/ffmpeg from Maven Central, SHA-256 verified)
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) runs tests + build on every push, uploads the APK as an artifact, and attaches it to a Release on version tags (`v*`).

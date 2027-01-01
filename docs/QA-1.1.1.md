@@ -256,3 +256,84 @@ rebound ~3x/second on progress ticks, eating taps and blocking scroll
 (Pause/card taps lost — part of the stuck-pause report) — rebind now
 signature-gated, card click bound directly. Logcat: no FATAL
 EXCEPTION from the app during the run.
+
+## v1.3.0 follow-up — one HyperIsland, calmer notifications, selective hardening
+
+Device report (Redmi Note 14, HyperOS): notifications back-to-back
+and/or staying after cancel; two HyperIsland islands, one unopenable.
+Root causes found in code: (1) the summary signature had no
+state/content split, so the whole string counted as a state change
+and the summary bypassed the 1-update/sec cap, re-posting on every
+250ms reconcile; (2) paused-only children were grouped with no
+summary present, so HyperOS synthesized an auto-summary (the second,
+unopenable island), and every child also requested promoted-ongoing
+Live Update; (3) `Manager.stopAll()` never recorded active rows as
+paused, so after Cancel all reconcile treated them as a fresh run,
+cleared the dismissal and resurrected the notifications (found by a
+new Robolectric test, then fixed: stopAll now pauses exactly like
+pause(id), immediate row + watchdog).
+
+Fixes: `core/NotificationPolicy` (pure, JVM-tested 0/1/many) — exactly
+one island owner (single active = that notification; otherwise only
+the summary, with working contentIntent and Pause all/Cancel all;
+children plain), grouping only beside a real summary, grouped/primary
+in the signature state so losing the summary re-posts plain instead of
+leaving a grouped orphan, 1 update/sec cap + identical-content skip
+(island payload quantized into the signature), onlyAlertOnce, cancel
+removes child + summary + FGS with no resurrection. Summary gained
+Cancel all.
+
+Selective cherry-picks from the reviewed AI Studio upload (based on
+v1.1.2; verdict was cherry-pick, never replace — see
+`review-upload/REVIEW-fa.md` outside the repo): cross-host redirect
+Authorization/Cookie stripping (engine/Grabber/Proto, incl. custom
+headers), zip-slip canonical/symlink guard in Tools, Bencode depth
+cap 64, exact large-integer Json (NaN/Inf -> null), HTTP 416 no
+longer fake-completes a segment, Db WAL + indexes + partial writes +
+transactions, synchronous checkpoint merge, late error cannot fail a
+paused download with pendingResume priority, scheduler goAsync off
+the main thread (boot and alarm receivers), cookies.txt deleted in
+finally after video errors, import size caps (1/16 MiB), UI
+lifecycle/generation guards, per-host proxy auth, sink/mux cleanup.
+Regressions kept out: System language (I18n untouched), LocalSend
+fingerprint pinning (unpinned SSLSocketFactory cache rejected),
+applicationId `com.sepehr.prism`, targetSdk 34, native yt-dlp/ffmpeg
+libs, v1.2.1 pause/claimTerminal/notification behaviour; FTP errors
+are not hidden as paused, TorrentEngine has no shared 8-thread pool,
+HLS/DASH range slicing kept the pre-upload behaviour.
+
+Tests actually run here:
+- JVM: full `tests/run-tests.sh` PASS, incl. new `tests/V130Test.java`
+  45 checks (NotificationPolicy 0/1/many + cap/identical-skip,
+  cross-host redirect stripping and 416 via injected transport,
+  Bencode/Json/torrent/archive/Grabber credentials).
+- Robolectric: full harness PASS once (22 tests, 129 QA checks,
+  screenshots in `qa-1.3.0/` outside the repo) before the stopAll
+  fix; after it, `qa.NotificationTest` + `qa.PauseCancelNotificationTest`
+  PASS (7 tests, 59 checks, incl. new one-island-owner, Cancel all,
+  paused-only ungrouped/no-island). Later full/batch re-runs were
+  killed by host memory in this VM (reproduced with stopAll reverted,
+  so not a code regression); Flows/Screenshots after stopAll are
+  therefore not re-verified here.
+- Emulator (emulator 30.5.3, API 29 x86_64, `-no-accel`,
+  swiftshader_indirect, `PRISM_TEST_X86=1` variant; shipped APK stays
+  arm64), throttled local HTTP server, screenshots/dumpsys in
+  `qa-1.3.0-emu/` outside the repo: install v1.3.0/code 12, add
+  download, single active = exactly 1 notification record (id 1001,
+  no group, Pause/Cancel in shade), Pause from shade = 1 paused
+  record (Resume/Cancel, no summary), Resume from shade, Cancel from
+  shade = 0 records and no resurrection after waiting, two active =
+  summary + 2 grouped children (3 records), one completing =
+  completed record + single ungrouped active (no stale children).
+  Notification post count (`post_frequency`) stayed well under
+  1/sec average over the download. No `FATAL EXCEPTION` from
+  `com.sepehr.prism` in logcat (one boot-time system media-process
+  fatal, unrelated). Cancel all was verified in Robolectric, not
+  driven in the emulator (summary had already collapsed to single).
+
+Still unverified on a real device: actual HyperIsland rendering and
+MIUI/HyperOS shade behaviour on the Redmi Note 14 (focus permission,
+auto-summary synthesis, island tap), Live Updates capsule, and the
+cherry-picked hardening paths that need real servers/peers (FTP,
+torrent metadata, HLS/DASH range, LocalSend fingerprint against a
+second device).

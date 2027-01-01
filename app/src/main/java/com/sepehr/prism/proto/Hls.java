@@ -208,7 +208,12 @@ public final class Hls {
                     String uri = a.get("URI");
                     if (uri == null) throw new IOException("AES-128 key without URI");
                     keyUrl = Proto.resolve(baseUrl, uri);
-                    keyIv = a.containsKey("IV") ? parseIv(a.get("IV")) : null;
+                    try {
+                        keyIv = a.containsKey("IV") ? parseIv(a.get("IV")) : null;
+                    } catch (IllegalArgumentException e) {
+                        throw new IOException(
+                                "invalid AES-128 IV: " + a.get("IV"), e);
+                    }
                 } else {
                     throw new IOException(method
                             + " encrypted HLS is not supported (DRM)");
@@ -529,6 +534,8 @@ public final class Hls {
             long offset = audio ? audioDoneBytes : doneBytes;
             if (out.length() > offset) out.setLength(offset);
             final List<Segment> segments = media.segments;
+            final long[] lastCheckpoint = {System.currentTimeMillis()};
+            final long[] lastProgress = {0};
             Proto.SegmentWindow.run(from, segments.size(), connections,
                     index -> fetchSegment(segments.get(index)),
                     out, offset,
@@ -544,18 +551,27 @@ public final class Hls {
                             if (!s.init) lastSequence = Math.max(lastSequence, s.sequence);
                         }
                         downloadedBytes.set(doneBytes + audioDoneBytes);
-                        out.sync();
-                        checkpoint();
-                        progress();
+                        long now = System.currentTimeMillis();
+                        if (now - lastCheckpoint[0] >= 2000) {
+                            out.sync();
+                            checkpoint();
+                            lastCheckpoint[0] = now;
+                        }
+                        if (now - lastProgress[0] >= 250) {
+                            progress();
+                            lastProgress[0] = now;
+                        }
                     },
                     () -> stopRequested());
+            out.sync();
+            checkpoint();
         }
 
 
         private String fetchText(String u) throws IOException {
             Proto.FetchResult r = fetcher.open(u, null, -1, -1);
             if (r.code >= 400) {
-                r.body.close();
+                r.close();
                 throw new IOException("HTTP " + r.code + " for " + u);
             }
             return r.readText();
@@ -568,13 +584,14 @@ public final class Hls {
             Proto.FetchResult r = fetcher.open(s.url, null,
                     s.byteRangeLength >= 0 ? Math.max(0, start) : -1, end);
             if (r.code >= 400) {
-                r.body.close();
+                r.close();
                 throw new IOException("HTTP " + r.code + " for segment " + s.url);
             }
             byte[] data = r.readAll();
             // Server ignored the Range header: slice the wanted window.
             if (s.byteRangeLength >= 0 && r.code == 200
-                    && data.length > s.byteRangeLength && start >= 0) {
+                    && data.length > s.byteRangeLength && start >= 0
+                    && start < data.length) {
                 data = Arrays.copyOfRange(data, (int) start,
                         (int) Math.min(data.length, start + s.byteRangeLength));
             }
@@ -594,7 +611,7 @@ public final class Hls {
                 if (key == null) {
                     Proto.FetchResult r = fetcher.open(keyUrl, null, -1, -1);
                     if (r.code >= 400) {
-                        r.body.close();
+                        r.close();
                         throw new IOException("HTTP " + r.code + " for key");
                     }
                     key = r.readAll();
@@ -620,7 +637,7 @@ public final class Hls {
     public static Probe probe(Proto.Fetcher fetcher, String url) throws IOException {
         Proto.FetchResult r = fetcher.open(url, null, -1, -1);
         if (r.code >= 400) {
-            r.body.close();
+            r.close();
             throw new IOException("HTTP " + r.code);
         }
         String text = new String(r.readAll(), StandardCharsets.UTF_8);

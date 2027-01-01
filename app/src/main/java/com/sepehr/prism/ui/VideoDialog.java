@@ -128,20 +128,27 @@ public final class VideoDialog {
 
         AlertDialog dialog = Dialogs.builder(act, th).setView(scroll).create();
 
+        final int[] probeGen = {0};
         Runnable probe = () -> {
             String url = urlIn.getText().toString().trim();
             if (url.isEmpty()) return;
+            final int gen = ++probeGen[0];
+            final String cookies = cookiesIn.getText().toString().trim();
+            final String headers = headersIn.getText().toString().trim();
             status.setText(i18n.t("Reading available formats…"));
             entriesBox.removeAllViews();
             entryChecks.clear();
             new Thread(() -> {
+                File tempCookie = null;
                 try {
                     Tools.ensure(act);
                     DownloadItem temp = new DownloadItem();
                     temp.url = url;
-                    temp.cookies = cookiesIn.getText().toString().trim();
-                    temp.headers = headersIn.getText().toString().trim();
+                    temp.cookies = cookies;
+                    temp.headers = headers;
                     YtDlp.Context ctx = probeContext(act, manager, temp);
+                    if (ctx.cookieFile != null && !ctx.cookieFile.isEmpty())
+                        tempCookie = new File(ctx.cookieFile);
                     boolean wantPlaylist = url.contains("list=")
                             || url.contains("/playlist") || url.endsWith("/videos");
                     Tools.Result r = Tools.runSync(act, Tools.ytdlpArgv(act,
@@ -150,6 +157,8 @@ public final class VideoDialog {
                         throw new java.io.IOException(tail(r.stderrTail));
                     Video.Info info = Video.parse(r.stdout);
                     act.runOnUiThread(() -> {
+                        if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed() || !dialog.isShowing())
+                            return;
                         probed[0] = info;
                         if (info.playlist) {
                             status.setText(i18n.plural(
@@ -196,9 +205,14 @@ public final class VideoDialog {
                         }
                     });
                 } catch (Exception e) {
-                    act.runOnUiThread(() -> status.setText(
-                            i18n.t("Couldn’t read this page’s formats")
-                                    + ": " + e.getMessage()));
+                    act.runOnUiThread(() -> {
+                        if (gen != probeGen[0] || act.isFinishing() || act.isDestroyed() || !dialog.isShowing())
+                            return;
+                        status.setText(i18n.t("Couldn’t read this page’s formats")
+                                + ": " + e.getMessage());
+                    });
+                } finally {
+                    if (tempCookie != null) tempCookie.delete();
                 }
             }).start();
         };
@@ -216,12 +230,13 @@ public final class VideoDialog {
             String url = urlIn.getText().toString().trim();
             if (url.isEmpty()) { urlIn.setError(i18n.t("Address")); return; }
             if (choices.isEmpty()) { probe.run(); return; }
-            Video.Choice choice = choices.get(
-                    Math.min(qualitySp.getSelectedItemPosition(),
-                            choices.size() - 1));
-            Category cat = cats.get(catSp.getSelectedItemPosition());
+            int qPos = Math.max(0, Math.min(qualitySp.getSelectedItemPosition(), choices.size() - 1));
+            Video.Choice choice = choices.get(qPos);
+            int catPos = Math.max(0, catSp.getSelectedItemPosition());
+            Category cat = cats.isEmpty() ? null : cats.get(Math.min(catPos, cats.size() - 1));
+            int queuePos = Math.max(0, queueSp.getSelectedItemPosition());
             DownloadQueue q = queues.isEmpty() ? null
-                    : queues.get(queueSp.getSelectedItemPosition());
+                    : queues.get(Math.min(queuePos, queues.size() - 1));
             Map<String, Object> state = baseState(settings, choice);
             state.put("embedSubtitles", embedSubs.isChecked());
             state.put("writeSubtitles", writeSubs.isChecked());
@@ -230,9 +245,8 @@ public final class VideoDialog {
             state.put("embedThumbnail", embedThumb.isChecked());
             state.put("embedMetadata", embedMeta.isChecked());
             state.put("embedChapters", embedChapters.isChecked());
-            state.put("sponsorblock",
-                    new String[]{"off", "mark", "remove"}[
-                            sponsorSp.getSelectedItemPosition()]);
+            int sPos = Math.max(0, Math.min(2, sponsorSp.getSelectedItemPosition()));
+            state.put("sponsorblock", new String[]{"off", "mark", "remove"}[sPos]);
             if (partSw.isChecked()) {
                 state.put("sectionStart", parseTime(partStart.getText().toString()));
                 state.put("sectionEnd", parseTime(partEnd.getText().toString()));
@@ -291,7 +305,7 @@ public final class VideoDialog {
         DownloadItem d = new DownloadItem();
         d.url = url;
         d.fileName = Video.sanitize(title);
-        d.categoryId = cat.key;
+        d.categoryId = cat == null ? "other" : cat.key;
         d.queueId = q == null ? 0 : q.id;
         d.connections = settings.defaultConnections();
         d.cookies = cookiesIn.getText().toString().trim();
@@ -362,7 +376,7 @@ public final class VideoDialog {
         c.ffmpegDir = Tools.nativeDir(act);
         c.jsRuntimePath = Tools.quickJsPath(act);
         if (!temp.cookies.isEmpty()) {
-            File cookieFile = new File(act.getCacheDir(), "prism-cookies.txt");
+            File cookieFile = File.createTempFile("prism-cookies-", ".txt", act.getCacheDir());
             java.nio.file.Files.write(cookieFile.toPath(),
                     YtDlp.cookieFileContent(temp.url, temp.cookies)
                             .getBytes(StandardCharsets.UTF_8));

@@ -260,9 +260,11 @@ public final class AllLinks {
         return new Entry(url, fileName, -1, "", "");
     }
 
+    private static final Pattern MAGNET_DN = Pattern.compile("[?&]dn=([^&]+)");
+
     public static String fileNameOf(String url) {
         if (url.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
-            Matcher m = Pattern.compile("[?&]dn=([^&]+)").matcher(url);
+            Matcher m = MAGNET_DN.matcher(url);
             if (m.find()) return percentDecode(m.group(1).replace('+', ' '));
             return "magnet link";
         }
@@ -293,17 +295,22 @@ public final class AllLinks {
     /** Natural ordering helper (part2 before part10) for plain name lists. */
     public static int naturalCompare(String a, String b) {
         int i = 0, j = 0;
-        while (i < a.length() && j < b.length()) {
+        int la = a.length(), lb = b.length();
+        while (i < la && j < lb) {
             char ca = a.charAt(i), cb = b.charAt(j);
-            if (Character.isDigit(ca) && Character.isDigit(cb)) {
+            if (ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9') {
                 int si = i, sj = j;
-                while (i < a.length() && Character.isDigit(a.charAt(i))) i++;
-                while (j < b.length() && Character.isDigit(b.charAt(j))) j++;
-                String na = a.substring(si, i).replaceFirst("^0+(?!$)", "");
-                String nb = b.substring(sj, j).replaceFirst("^0+(?!$)", "");
-                if (na.length() != nb.length()) return na.length() - nb.length();
-                int cmp = na.compareTo(nb);
-                if (cmp != 0) return cmp;
+                while (i < la && a.charAt(i) >= '0' && a.charAt(i) <= '9') i++;
+                while (j < lb && b.charAt(j) >= '0' && b.charAt(j) <= '9') j++;
+                int zai = si, zbj = sj;
+                while (zai < i - 1 && a.charAt(zai) == '0') zai++;
+                while (zbj < j - 1 && b.charAt(zbj) == '0') zbj++;
+                int lenA = i - zai, lenB = j - zbj;
+                if (lenA != lenB) return lenA - lenB;
+                for (int k = 0; k < lenA; k++) {
+                    char da = a.charAt(zai + k), db = b.charAt(zbj + k);
+                    if (da != db) return da - db;
+                }
             } else {
                 int cmp = Character.compare(
                         Character.toLowerCase(ca), Character.toLowerCase(cb));
@@ -311,6 +318,6 @@ public final class AllLinks {
                 i++; j++;
             }
         }
-        return (a.length() - i) - (b.length() - j);
+        return (la - i) - (lb - j);
     }
 }

@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.*;
 import com.sepehr.prism.R;
 import com.sepehr.prism.core.HyperIslandPayload;
+import com.sepehr.prism.core.NotificationPolicy;
 import com.sepehr.prism.data.Models.DownloadItem;
 import com.sepehr.prism.data.Storage;
 import com.sepehr.prism.i18n.I18n;
@@ -42,6 +43,7 @@ public final class DownloadService extends Service implements Manager.Observer {
     public static final String ACTION_CANCEL = "com.sepehr.prism.CANCEL";
     public static final String ACTION_PAUSE_ALL = "com.sepehr.prism.PAUSE_ALL";
     public static final String ACTION_RESUME_ALL = "com.sepehr.prism.RESUME_ALL";
+    public static final String ACTION_CANCEL_ALL = "com.sepehr.prism.CANCEL_ALL";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Manager manager;
@@ -59,7 +61,10 @@ public final class DownloadService extends Service implements Manager.Observer {
      *  do not re-post until they run again. */
     private final Set<Long> dismissedPaused = new HashSet<>();
 
+    private static volatile boolean running;
+
     public static void start(Context ctx) {
+        if (running) return; // already reconciling on tick/onChanged
         try {
             Intent i = new Intent(ctx, DownloadService.class);
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
@@ -69,6 +74,7 @@ public final class DownloadService extends Service implements Manager.Observer {
 
     @Override public void onCreate() {
         super.onCreate();
+        running = true;
         manager = Manager.get(this);
         Notify.ensureChannels(this);
         manager.recover();
@@ -152,11 +158,25 @@ public final class DownloadService extends Service implements Manager.Observer {
                         Notify.cancel(this, Notify.idFor(id));
                         signatures.remove(Notify.idFor(id));
                         lastPostAt.remove(Notify.idFor(id));
+                        lastStateKey.remove(Notify.idFor(id));
                         postedChildren.remove(Notify.idFor(id));
                     }
                     break;
                 case ACTION_PAUSE_ALL: manager.stopAll(); break;
-                case ACTION_RESUME_ALL: manager.startAll(); break;
+                case ACTION_CANCEL_ALL:
+                    for (DownloadItem d : manager.liveItems())
+                        if (d.isActive() || d.status.equals("queued")
+                                || d.status.equals("paused")) {
+                            dismissedPaused.add(d.id);
+                            Notify.cancel(this, Notify.idFor(d.id));
+                            signatures.remove(Notify.idFor(d.id));
+                            lastPostAt.remove(Notify.idFor(d.id));
+                            lastStateKey.remove(Notify.idFor(d.id));
+                            postedChildren.remove(Notify.idFor(d.id));
+                        }
+                    manager.stopAll();
+                    break;
+                case ACTION_RESUME_ALL: dismissedPaused.clear(); manager.startAll(); break;
             }
         }
         boolean anyWork = reconcile();
@@ -173,6 +193,7 @@ public final class DownloadService extends Service implements Manager.Observer {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
+        running = false;
         handler.removeCallbacks(tick);
         if (manager != null) manager.removeObserver(this);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
@@ -196,6 +217,8 @@ public final class DownloadService extends Service implements Manager.Observer {
         Notify.cancel(this, Notify.idFor(item.id));
         postedChildren.remove(Notify.idFor(item.id));
         signatures.remove(Notify.idFor(item.id));
+        lastPostAt.remove(Notify.idFor(item.id));
+        lastStateKey.remove(Notify.idFor(item.id));
         if (!manager.settings().notifications()) { reconcile(); return; }
         I18n i18n = I18n.get(this);
         Notification.Builder b = Notify.builder(this, Notify.CH_COMPLETED)
@@ -295,18 +318,21 @@ public final class DownloadService extends Service implements Manager.Observer {
             return false;
         }
 
-        if (active.size() == 1 && waiting.isEmpty()) {
+        NotificationPolicy.IslandOwner owner =
+                NotificationPolicy.islandOwner(active.size(), waiting.size());
+        boolean grouped = NotificationPolicy.useGroup(active.size(), waiting.size());
+        if (owner == NotificationPolicy.IslandOwner.SINGLE) {
             // Single download: the foreground notification IS it.
             DownloadItem d = active.get(0);
-            postForeground(downloadNotification(d, true),
-                    signature(d, true));
+            postForeground(downloadNotification(d, true, false),
+                    signature(d, true, false));
         } else if (!active.isEmpty()) {
             postForeground(summaryNotification(active, waiting),
                     summarySignature(active, waiting));
             for (DownloadItem d : active) {
                 int nid = Notify.idFor(d.id);
                 desired.add(nid);
-                post(nid, downloadNotification(d, false), signature(d, false));
+                post(nid, downloadNotification(d, false, grouped), signature(d, false, grouped));
             }
             // Waiting items ride in the summary count; only paused ones
             // get their own resumable notification (queued ones start
@@ -315,7 +341,7 @@ public final class DownloadService extends Service implements Manager.Observer {
                     && !dismissedPaused.contains(d.id)) {
                 int nid = Notify.idFor(d.id);
                 desired.add(nid);
-                post(nid, downloadNotification(d, false), signature(d, false));
+                post(nid, downloadNotification(d, false, grouped), signature(d, false, grouped));
             }
         } else {
             // Nothing running: paused/queued notifications stay, but the
@@ -329,7 +355,7 @@ public final class DownloadService extends Service implements Manager.Observer {
                 if (dismissedPaused.contains(d.id)) continue;
                 int nid = Notify.idFor(d.id);
                 desired.add(nid);
-                post(nid, downloadNotification(d, false), signature(d, false));
+                post(nid, downloadNotification(d, false, false), signature(d, false, false));
             }
         }
         cancelStaleChildren(desired);
@@ -356,21 +382,31 @@ public final class DownloadService extends Service implements Manager.Observer {
             if (!desired.contains(nid)) {
                 Notify.cancel(this, nid);
                 signatures.remove(nid);
+                lastPostAt.remove(nid);
+                lastStateKey.remove(nid);
                 postedChildren.remove(nid);
             }
         }
         postedChildren.addAll(desired);
     }
 
-    private String signature(DownloadItem d, boolean primary) {
+    private String signature(DownloadItem d, boolean primary, boolean grouped) {
         // Quantized on purpose: raw downloaded bytes/speed changed on
         // every 250ms progress callback, so the "skip identical" check
         // never skipped and notifications re-posted back-to-back
         // (reported spam). Percent + 64KiB speed buckets are what the
         // user can actually see change.
         int pct = d.totalSize > 0 ? (int) d.percent() : -1;
-        long speedBucket = d.speedBps / 65536;
-        return stateKey(d) + "|" + pct + "|" + speedBucket + "|" + primary
+        long speedBucket = d.speedBps / 262144; // 256KiB buckets
+        long doneBucket = pct >= 0 ? 0 : d.downloaded / 1048576;
+        // primary/grouped belong to the STATE part: losing the summary
+        // (grouped -> plain paused) or gaining it must re-post at once,
+        // otherwise the identical-content skip leaves a grouped child
+        // with no summary and HyperOS synthesizes the auto-summary
+        // (second, unopenable island) this release removes.
+        return stateKey(d) + "|" + primary + "|" + grouped + "#"
+                + pct + "|" + speedBucket + "|" + doneBucket
+                + "|" + (d.fileName == null ? 0 : d.fileName.hashCode())
                 + "|" + manager.settings().hyperIsland();
     }
 
@@ -383,18 +419,27 @@ public final class DownloadService extends Service implements Manager.Observer {
 
     private String summarySignature(List<DownloadItem> active,
                                     List<DownloadItem> waiting) {
-        StringBuilder s = new StringBuilder("sum");
-        for (DownloadItem d : active)
-            s.append('|').append(d.id).append(':')
+        // State = membership (posts immediately); content = quantized
+        // progress (1/sec cap). The old format made the whole string
+        // the "state", so the summary bypassed the cap and re-posted
+        // on every 250ms reconcile = rapid back-to-back notifications.
+        StringBuilder state = new StringBuilder("sum");
+        StringBuilder content = new StringBuilder();
+        for (DownloadItem d : active) {
+            state.append('|').append(d.id).append(':').append(d.status);
+            content.append('|')
              .append(d.totalSize > 0 ? (int) d.percent() : -1)
-             .append(':').append(d.speedBps / 65536);
-        s.append("|w").append(waiting.size());
-        return s.toString();
+             .append(':').append(d.speedBps / 262144);
+        }
+        state.append("|w").append(waiting.size());
+        content.append("|w").append(waiting.size())
+               .append('|').append(manager.settings().hyperIsland());
+        return state + "#" + content;
     }
 
     // ------------------------------------------------------- notification
 
-    private Notification downloadNotification(DownloadItem d, boolean primary) {
+    private Notification downloadNotification(DownloadItem d, boolean primary, boolean grouped) {
         I18n i18n = I18n.get(this);
         boolean running = d.isActive() || manager.isRunning(d.id);
         boolean pausing = manager.isPausing(d.id);
@@ -417,8 +462,14 @@ public final class DownloadService extends Service implements Manager.Observer {
                 .setOnlyAlertOnce(true)
                 .setDeleteIntent(serviceIntent(ACTION_CANCEL, d.id))
                 .setShowWhen(false);
-        if (primary) b.setGroupSummary(false);
-        else b.setGroup(Notify.GROUP);
+        // Group ONLY beside a real summary: grouping paused-only
+        // children made HyperOS synthesize an auto-summary = the
+        // second, unopenable island. Children never alert on their own.
+        if (grouped) {
+            b.setGroup(Notify.GROUP);
+            if (Build.VERSION.SDK_INT >= 26)
+                b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
+        }
         if (pct >= 0) b.setProgress(100, pct, false);
         else if (running) b.setProgress(0, 0, true);
 
@@ -450,7 +501,9 @@ public final class DownloadService extends Service implements Manager.Observer {
                 serviceIntent(ACTION_CANCEL, d.id));
         islandTitles.put(HyperIslandPayload.ACTION_CANCEL, i18n.t("Cancel"));
 
-        if (running)
+        // Promoted-ongoing (Live Update capsule) ONLY on the island
+        // owner; promoting every child spawned extra capsules.
+        if (primary && running)
             Notify.applyLiveUpdate(b, pct >= 0 ? pct + "%" : Format.speed(speed));
         Notification n = b.build();
         if (primary && HyperIsland.shouldAttach(this, manager.settings().hyperIsland())) {
@@ -492,6 +545,8 @@ public final class DownloadService extends Service implements Manager.Observer {
         else b.setProgress(0, 0, true);
         b.addAction(action(R.drawable.ic_pause, i18n.t("Pause all"),
                 ACTION_PAUSE_ALL, -1));
+        b.addAction(action(R.drawable.ic_x, i18n.t("Cancel all"),
+                ACTION_CANCEL_ALL, -1));
         Notification.InboxStyle inbox = new Notification.InboxStyle();
         for (DownloadItem d : active)
             inbox.addLine((d.totalSize > 0 ? (int) d.percent() + "% " : "")
@@ -508,8 +563,13 @@ public final class DownloadService extends Service implements Manager.Observer {
             Map<String, PendingIntent> intents = new HashMap<>();
             intents.put(HyperIslandPayload.ACTION_PAUSE,
                     serviceIntent(ACTION_PAUSE_ALL, -1));
+            acts.add(new HyperIslandPayload.Action(
+                    HyperIslandPayload.ACTION_CANCEL, i18n.t("Cancel all"), 3));
+            intents.put(HyperIslandPayload.ACTION_CANCEL,
+                    serviceIntent(ACTION_CANCEL_ALL, -1));
             Map<String, String> titles = new HashMap<>();
             titles.put(HyperIslandPayload.ACTION_PAUSE, i18n.t("Pause all"));
+            titles.put(HyperIslandPayload.ACTION_CANCEL, i18n.t("Cancel all"));
             String json = HyperIslandPayload.download(
                     title, text, Format.speed(speed), pct, acts);
             HyperIsland.attach(this, n, json, acts, intents, titles);
@@ -558,26 +618,16 @@ public final class DownloadService extends Service implements Manager.Observer {
     // ------------------------------------------------------------- posting
 
     private void post(int id, Notification n, String signature) {
-        if (signature != null && signature.equals(signatures.get(id))) return;
-        // Hard cap: at most one update per second per notification.
-        // State transitions (pause/resume/complete: the part before the
-        // first '|' groups) post immediately; pure progress within a
-        // state waits for the 1s tick, which re-reconciles anyway.
-        long now = System.currentTimeMillis();
-        String state = null;
+        String state = signature;
         if (signature != null) {
-            // child signature: id|status|pausing|running|pct|...
-            // summary/done/error signatures have no such prefix; treat
-            // the whole string as state (always immediate).
-            String[] parts = signature.split("\\|", 5);
-            state = parts.length == 5 && parts[0].matches("[0-9]+")
-                    ? parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3]
-                    : signature;
+            int hash = signature.indexOf('#');
+            if (hash >= 0) state = signature.substring(0, hash);
         }
+        long now = System.currentTimeMillis();
         Long last = lastPostAt.get(id);
-        if (last != null && now - last < 1000
-                && state != null && state.equals(lastStateKey.get(id)))
-            return;
+        if (!NotificationPolicy.shouldPost(signatures.get(id),
+                lastStateKey.get(id), last == null ? 0 : last,
+                signature, state, now)) return;
         NotificationManager nm = Notify.manager(this);
         if (nm == null) return;
         try {
@@ -592,6 +642,12 @@ public final class DownloadService extends Service implements Manager.Observer {
         if (!foreground) {
             ensureForeground(n);
             signatures.put(Notify.ID_SUMMARY, signature);
+            lastPostAt.put(Notify.ID_SUMMARY, System.currentTimeMillis());
+            if (signature != null) {
+                int hash = signature.indexOf('#');
+                lastStateKey.put(Notify.ID_SUMMARY,
+                        hash >= 0 ? signature.substring(0, hash) : signature);
+            }
         } else {
             post(Notify.ID_SUMMARY, n, signature);
         }
@@ -657,7 +713,8 @@ public final class DownloadService extends Service implements Manager.Observer {
         int slot = ACTION_PAUSE.equals(act) ? 1
                 : ACTION_RESUME.equals(act) ? 2
                 : ACTION_CANCEL.equals(act) ? 3
-                : ACTION_PAUSE_ALL.equals(act) ? 4 : 5;
+                : ACTION_PAUSE_ALL.equals(act) ? 4
+                : ACTION_CANCEL_ALL.equals(act) ? 6 : 5;
         int request = (int) (Math.floorMod(id, 100000) * 10 + slot);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         // Resume must be able to (re)start the foreground service from

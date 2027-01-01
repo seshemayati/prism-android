@@ -18,6 +18,7 @@ import java.util.*;
  * reject. Documented in docs/FIDELITY.md.
  */
 public final class Auth {
+    private static final SecureRandom RNG = new SecureRandom();
     private Auth() {}
 
     // ---------------------------------------------------------------- Basic
@@ -133,7 +134,7 @@ public final class Auth {
 
     static String randomHex(int bytes) {
         byte[] b = new byte[bytes];
-        new SecureRandom().nextBytes(b);
+        RNG.nextBytes(b);
         return Checksum.toHex(b);
     }
 
@@ -174,7 +175,7 @@ public final class Auth {
         c.flags = get32(msg, 20);
         System.arraycopy(msg, 24, c.serverChallenge, 0, 8);
         int tiLen = get16(msg, 40), tiOff = get32(msg, 44);
-        if (tiLen > 0 && tiOff + tiLen <= msg.length) {
+        if (tiOff >= 0 && tiLen > 0 && tiOff <= msg.length - tiLen) {
             c.targetInfo = Arrays.copyOfRange(msg, tiOff, tiOff + tiLen);
         }
         return c;
@@ -192,7 +193,7 @@ public final class Auth {
         domain = du[0]; user = du[1];
         if (clientChallenge == null) {
             clientChallenge = new byte[8];
-            new SecureRandom().nextBytes(clientChallenge);
+            RNG.nextBytes(clientChallenge);
         }
         if (timestamp100ns == 0)
             timestamp100ns = (System.currentTimeMillis() + 11644473600000L) * 10000L;
@@ -214,7 +215,7 @@ public final class Auth {
         // Session key (encrypted with RC4 under key-exchange key when KEY_EXCH)
         byte[] sessionBaseKey = hmacMd5(ntHashV2, ntProof);
         byte[] exportedKey = new byte[16];
-        new SecureRandom().nextBytes(exportedKey);
+        RNG.nextBytes(exportedKey);
         byte[] encKey = rc4(sessionBaseKey, exportedKey);
 
         byte[] domB = utf16le(domain), userB = utf16le(user), wsB = utf16le(workstation == null ? "" : workstation);

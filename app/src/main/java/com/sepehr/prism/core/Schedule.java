@@ -75,6 +75,28 @@ public final class Schedule {
     private long nextMoment(String time, long nowMs) {
         int[] hm = parseTime(time);
         if (hm == null) return -1;
+        if (onceDate != null && !onceDate.isEmpty()) {
+            String[] dp = onceDate.trim().split("-");
+            if (dp.length != 3) return -1;
+            try {
+                int y = Integer.parseInt(dp[0]);
+                int mo = Integer.parseInt(dp[1]) - 1;
+                int dayOfMonth = Integer.parseInt(dp[2]);
+                Calendar moment = Calendar.getInstance();
+                moment.setLenient(false);
+                moment.set(Calendar.YEAR, y);
+                moment.set(Calendar.MONTH, mo);
+                moment.set(Calendar.DAY_OF_MONTH, dayOfMonth);
+                moment.set(Calendar.HOUR_OF_DAY, hm[0]);
+                moment.set(Calendar.MINUTE, hm[1]);
+                moment.set(Calendar.SECOND, 0);
+                moment.set(Calendar.MILLISECOND, 0);
+                long ms = moment.getTimeInMillis();
+                return ms > nowMs ? ms : -1;
+            } catch (Exception e) {
+                return -1;
+            }
+        }
         Calendar base = Calendar.getInstance();
         base.setTimeInMillis(nowMs);
         for (int d = 0; d < 15; d++) {
